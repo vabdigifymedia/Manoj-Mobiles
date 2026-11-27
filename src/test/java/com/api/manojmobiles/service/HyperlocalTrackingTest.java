@@ -44,6 +44,7 @@ class HyperlocalTrackingTest {
     @Mock private NotificationService notificationService;
     @Mock private StoreSettingService storeSettingService;
     @Mock private DeliveryPartnerRepository deliveryPartnerRepository;
+    @Mock private com.api.manojmobiles.service.whatsapp.WhatsAppService whatsAppService;
 
     private GoogleMapsService googleMapsService;
     private DeliveryService deliveryService;
@@ -81,7 +82,8 @@ class HyperlocalTrackingTest {
                 googleMapsService,
                 notificationService,
                 storeSettingService,
-                deliveryPartnerRepository
+                deliveryPartnerRepository,
+                whatsAppService
         );
     }
 

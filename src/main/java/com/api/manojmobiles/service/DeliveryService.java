@@ -7,6 +7,7 @@ import com.api.manojmobiles.entity.enums.*;
 import com.api.manojmobiles.exception.BadRequestException;
 import com.api.manojmobiles.exception.ResourceNotFoundException;
 import com.api.manojmobiles.repository.*;
+import com.api.manojmobiles.service.whatsapp.WhatsAppService;
 import com.api.manojmobiles.utils.GeoUtils;
 import com.api.manojmobiles.utils.PolylineCodec;
 import lombok.RequiredArgsConstructor;
@@ -60,6 +61,7 @@ public class DeliveryService {
     private final NotificationService notificationService;
     private final StoreSettingService storeSettingService;
     private final DeliveryPartnerRepository deliveryPartnerRepository;
+    private final WhatsAppService whatsAppService;
 
     @Transactional
     public DeliveryAgentResponseDTO createDeliveryAgent(DeliveryAgentRequestDTO request) {
@@ -417,6 +419,14 @@ public class DeliveryService {
             recordStatusHistory(order, OrderStatus.OUT_FOR_DELIVERY, eventMessage, username);
             notificationService.createNotification(order.getUser(), "Out for Delivery", eventMessage, NotificationType.ORDER_UPDATE);
 
+            // WhatsApp: Out for Delivery with live tracking link
+            String trackingUrl = "https://emistore.in/orders/" + order.getId() + "/tracking";
+            String etaStr = shipment.getEta() != null ? shipment.getEta().format(java.time.format.DateTimeFormatter.ofPattern("hh:mm a")) : "Soon";
+            whatsAppService.sendOutForDelivery(
+                    order.getUser().getPhone(), order.getUser().getName(),
+                    order.getOrderNumber(), agent.getUser().getName(), etaStr, trackingUrl
+            );
+
         } else if (newStatus == OrderStatus.DELIVERED && shipment.getCurrentStatus() == OrderStatus.OUT_FOR_DELIVERY) {
             shipment.setCurrentStatus(OrderStatus.DELIVERED);
             shipment.setDeliveredAt(now);
@@ -442,6 +452,11 @@ public class DeliveryService {
             eventMessage = "Your order " + order.getOrderNumber() + " has been delivered";
             recordStatusHistory(order, OrderStatus.DELIVERED, eventMessage, username);
             notificationService.createNotification(order.getUser(), "Order Delivered", eventMessage, NotificationType.ORDER_UPDATE);
+
+            // WhatsApp: Order Delivered
+            whatsAppService.sendOrderDelivered(
+                    order.getUser().getPhone(), order.getUser().getName(), order.getOrderNumber()
+            );
 
         } else {
             throw new BadRequestException("Invalid status transition from " + shipment.getCurrentStatus() + " to " + newStatus);

@@ -16,6 +16,7 @@ import com.api.manojmobiles.exception.ResourceNotFoundException;
 import com.api.manojmobiles.repository.*;
 import com.api.manojmobiles.service.sms.SmsService;
 import com.api.manojmobiles.service.sms.SmsTemplate;
+import com.api.manojmobiles.service.whatsapp.WhatsAppService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -53,6 +54,7 @@ public class OrderService {
         private final CouponService couponService;
         private final NotificationService notificationService;
         private final SmsService smsService;
+        private final WhatsAppService whatsAppService;
         private final PineLabsPaymentService pineLabsPaymentService;
         private final DeliveryPartnerRepository deliveryPartnerRepository;
         private final GoogleMapsService googleMapsService;
@@ -267,6 +269,12 @@ public class OrderService {
                                         order.getOrderNumber(), order.getTotalAmount().toString());
                 }
 
+                // WhatsApp: Order Placed
+                if (whatsAppService != null && user.getPhone() != null) {
+                        whatsAppService.sendOrderPlaced(user.getPhone(), user.getName(),
+                                        order.getOrderNumber(), order.getTotalAmount().toString());
+                }
+
                 log.info("Order {} placed for user {}", order.getOrderNumber(), username);
 
                 // 11. Generate Pine Labs Payment Link for non-COD orders
@@ -380,6 +388,14 @@ public class OrderService {
                                         "manojmobiles.com");
                 }
 
+                // WhatsApp: Out for Delivery with live tracking link
+                if (whatsAppService != null && order.getUser().getPhone() != null) {
+                        String trackingUrl = "https://emistore.in/orders/" + order.getId() + "/tracking";
+                        whatsAppService.sendOutForDelivery(order.getUser().getPhone(), order.getUser().getName(),
+                                        order.getOrderNumber(), partner.getName(),
+                                        eta.format(DateTimeFormatter.ofPattern("hh:mm a")), trackingUrl);
+                }
+
                 return mapToDTO(order, order.getOrderItems(),
                                 paymentRepository.findByOrderId(order.getId()).orElse(null));
         }
@@ -462,6 +478,12 @@ public class OrderService {
                                               order.getTotalAmount().toString() : "0";
                         smsService.sendSms(user.getPhone(), SmsTemplate.ORDER_CANCELLED, 
                                         order.getOrderNumber(), refundAmount);
+
+                        // WhatsApp: Order Cancelled
+                        if (whatsAppService != null) {
+                                whatsAppService.sendOrderCancelled(user.getPhone(), user.getName(),
+                                                order.getOrderNumber(), refundAmount);
+                        }
                 }
 
                 return mapToDTO(order, order.getOrderItems(), payment);
@@ -522,6 +544,12 @@ public class OrderService {
                 if (order.getUser().getPhone() != null) {
                         smsService.sendSms(order.getUser().getPhone(), SmsTemplate.ORDER_CONFIRMED, 
                                         payment.getAmount().toString(), order.getOrderNumber());
+
+                        // WhatsApp: Order Confirmed
+                        if (whatsAppService != null) {
+                                whatsAppService.sendOrderConfirmed(order.getUser().getPhone(), order.getUser().getName(),
+                                                order.getOrderNumber(), payment.getAmount().toString());
+                        }
                 }
 
                 return mapToDTO(order, order.getOrderItems(), payment);
@@ -613,6 +641,12 @@ public class OrderService {
                 if (order.getUser().getPhone() != null) {
                         smsService.sendSms(order.getUser().getPhone(), SmsTemplate.ORDER_STATUS_UPDATE, 
                                         order.getOrderNumber(), newStatus.name(), "manojmobiles.com", "+919876543210");
+
+                        // WhatsApp: Generic status update
+                        if (whatsAppService != null) {
+                                whatsAppService.sendStatusUpdate(order.getUser().getPhone(), order.getUser().getName(),
+                                                order.getOrderNumber(), newStatus.name());
+                        }
                 }
 
                 return mapToDTO(order, order.getOrderItems(),

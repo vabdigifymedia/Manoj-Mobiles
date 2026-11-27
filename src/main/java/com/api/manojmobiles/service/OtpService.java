@@ -4,6 +4,7 @@ import com.api.manojmobiles.config.RedisProperties;
 import com.api.manojmobiles.exception.BadRequestException;
 import com.api.manojmobiles.service.sms.SmsService;
 import com.api.manojmobiles.service.sms.SmsTemplate;
+import com.api.manojmobiles.service.whatsapp.WhatsAppService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.redis.core.StringRedisTemplate;
@@ -38,6 +39,7 @@ public class OtpService {
     private final StringRedisTemplate stringRedisTemplate;
     private final RedisProperties redisProperties;
     private final SmsService smsService;
+    private final WhatsAppService whatsAppService;
     private final SecureRandom secureRandom = new SecureRandom();
 
     /**
@@ -59,8 +61,9 @@ public class OtpService {
                     redisProperties.getOtpTtl());
             log.info("OTP generated for phone:{}. [DEV ONLY] OTP is: {}", maskPhone(phone), otp);
             
-            // Send the OTP via SMS asynchronously
+            // Send the OTP via SMS & WhatsApp asynchronously
             smsService.sendSms(phone, SmsTemplate.LOGIN, otp);
+            whatsAppService.sendLoginOtp(phone, otp);
             
         } catch (Exception e) {
             log.error("Failed to store OTP in Redis for phone:{}. Error: {}", maskPhone(phone), e.getMessage());
