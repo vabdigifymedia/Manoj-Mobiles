@@ -10,7 +10,9 @@ import org.springframework.web.client.RestTemplate;
 
 import java.time.Instant;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Map;
+import java.util.UUID;
 import java.util.concurrent.locks.ReentrantLock;
 
 /**
@@ -70,7 +72,10 @@ public class PineLabsConfig {
             RestTemplate restTemplate = createRestTemplate();
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
+            headers.setAccept(List.of(MediaType.APPLICATION_JSON));
             headers.set("User-Agent", "ManojMobiles/1.0");
+            headers.set("Request-ID", UUID.randomUUID().toString());
+            headers.set("Request-Timestamp", Instant.now().toString());
 
             Map<String, String> body = new HashMap<>();
             body.put("grant_type", "client_credentials");
@@ -80,7 +85,7 @@ public class PineLabsConfig {
             HttpEntity<Map<String, String>> request = new HttpEntity<>(body, headers);
 
             ResponseEntity<Map<String, Object>> response = restTemplate.exchange(
-                    baseUrl + "/api/auth/v1/token",
+                    getBaseUrl() + "/api/auth/v1/token",
                     HttpMethod.POST,
                     request,
                     new org.springframework.core.ParameterizedTypeReference<Map<String, Object>>() {}
@@ -116,7 +121,7 @@ public class PineLabsConfig {
     }
 
     public String getBaseUrl() {
-        return baseUrl;
+        return baseUrl != null ? baseUrl.trim().replaceAll("/+$", "") : null;
     }
 
     public String getDefaultCallbackUrl() {
