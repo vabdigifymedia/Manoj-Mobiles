@@ -119,7 +119,7 @@ class ShiprocketServiceTest {
 
         when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
         when(paymentRepository.findByOrderId(orderId)).thenReturn(Optional.of(
-                Payment.builder().order(order).method(PaymentMethod.PINELABS).status(PaymentStatus.SUCCESS).build()));
+                Payment.builder().order(order).method(PaymentMethod.ONLINE).status(PaymentStatus.SUCCESS).build()));
         when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
 
         // 1. /orders/create/adhoc
