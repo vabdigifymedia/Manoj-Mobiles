@@ -66,6 +66,17 @@ public class Order {
     private String trackingId;
     private String courierPartner;
 
+    private Long shiprocketOrderId;
+    private Long shiprocketShipmentId;
+
+    @Column(columnDefinition = "TEXT")
+    private String shippingLabelUrl;
+
+    @Column(columnDefinition = "TEXT")
+    private String courierTrackingUrl;
+
+    private String shiprocketStatus;
+
     private LocalDateTime expectedDeliveryDate;
 
     @Column(name = "shipping_lat")

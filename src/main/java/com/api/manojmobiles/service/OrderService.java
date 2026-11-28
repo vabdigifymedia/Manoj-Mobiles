@@ -1,5 +1,6 @@
 package com.api.manojmobiles.service;
 
+import com.api.manojmobiles.config.ShiprocketProperties;
 import com.api.manojmobiles.dto.address.AddressResponseDTO;
 import com.api.manojmobiles.dto.cart.CartItemResponseDTO;
 import com.api.manojmobiles.dto.cart.CartResponseDTO;
@@ -16,6 +17,7 @@ import com.api.manojmobiles.exception.ResourceNotFoundException;
 import com.api.manojmobiles.repository.*;
 import com.api.manojmobiles.service.sms.SmsService;
 import com.api.manojmobiles.service.sms.SmsTemplate;
+import com.api.manojmobiles.service.shiprocket.ShiprocketService;
 import com.api.manojmobiles.service.whatsapp.WhatsAppService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -55,6 +57,8 @@ public class OrderService {
         private final NotificationService notificationService;
         private final SmsService smsService;
         private final WhatsAppService whatsAppService;
+        private final ShiprocketService shiprocketService;
+        private final ShiprocketProperties shiprocketProperties;
         private final PineLabsPaymentService pineLabsPaymentService;
         private final DeliveryPartnerRepository deliveryPartnerRepository;
         private final GoogleMapsService googleMapsService;
@@ -281,6 +285,8 @@ public class OrderService {
                 String paymentUrl = null;
                 if (request.getPaymentMethod() != PaymentMethod.COD) {
                         paymentUrl = pineLabsPaymentService.createPaymentOrder(order, payment, request.getReturnUrl());
+                } else {
+                        tryAutoDispatchShiprocket(order);
                 }
 
                 OrderResponseDTO responseDTO = mapToDTO(order, orderItems, payment);
@@ -486,6 +492,10 @@ public class OrderService {
                         }
                 }
 
+                if (shiprocketService != null) {
+                        shiprocketService.cancelOrderIfSynced(order);
+                }
+
                 return mapToDTO(order, order.getOrderItems(), payment);
         }
 
@@ -551,6 +561,8 @@ public class OrderService {
                                                 order.getOrderNumber(), payment.getAmount().toString());
                         }
                 }
+
+                tryAutoDispatchShiprocket(order);
 
                 return mapToDTO(order, order.getOrderItems(), payment);
         }
@@ -653,6 +665,20 @@ public class OrderService {
                                 paymentRepository.findByOrderId(order.getId()).orElse(null));
         }
 
+        private void tryAutoDispatchShiprocket(Order order) {
+                if (shiprocketProperties == null || !shiprocketProperties.isAutoCreateOnConfirm()
+                                || shiprocketService == null || !shiprocketService.isConfigured()
+                                || order.getDeliveryType() != com.api.manojmobiles.entity.enums.DeliveryType.STANDARD) {
+                        return;
+                }
+                try {
+                        shiprocketService.dispatchOrder(order.getId(), null);
+                } catch (Exception ex) {
+                        log.warn("Auto Shiprocket dispatch skipped/failed for order {}: {}",
+                                        order.getOrderNumber(), ex.getMessage());
+                }
+        }
+
         private String generateOrderNumber() {
                 String datePart = LocalDate.now().format(DateTimeFormatter.ofPattern("yyyyMMdd"));
                 String orderNumber;
@@ -711,6 +737,11 @@ public class OrderService {
                                 .deliveryType(order.getDeliveryType())
                                 .trackingId(order.getTrackingId())
                                 .courierPartner(order.getCourierPartner())
+                                .shiprocketOrderId(order.getShiprocketOrderId())
+                                .shiprocketShipmentId(order.getShiprocketShipmentId())
+                                .shippingLabelUrl(order.getShippingLabelUrl())
+                                .courierTrackingUrl(order.getCourierTrackingUrl())
+                                .shiprocketStatus(order.getShiprocketStatus())
                                 .expectedDeliveryDate(order.getExpectedDeliveryDate())
                                 .deliveryPartnerInfo(
                                                 order.getDeliveryPartner() != null

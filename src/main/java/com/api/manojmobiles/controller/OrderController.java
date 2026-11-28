@@ -7,10 +7,12 @@ import com.api.manojmobiles.dto.delivery.OrderTrackingSnapshotDTO;
 import com.api.manojmobiles.dto.order.OrderResponseDTO;
 import com.api.manojmobiles.dto.order.PlaceOrderRequestDTO;
 import com.api.manojmobiles.dto.order.LiveLocationResponseDTO;
+import com.api.manojmobiles.dto.shiprocket.ShiprocketTrackingResponseDTO;
 import com.api.manojmobiles.service.CartService;
 import com.api.manojmobiles.service.DeliveryService;
 import com.api.manojmobiles.service.LiveLocationService;
 import com.api.manojmobiles.service.OrderService;
+import com.api.manojmobiles.service.shiprocket.ShiprocketService;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
 import jakarta.validation.Valid;
@@ -39,6 +41,7 @@ public class OrderController {
     private final LiveLocationService liveLocationService;
     private final DeliveryService deliveryService;
     private final CartService cartService;
+    private final ShiprocketService shiprocketService;
 
     @PostMapping
     @Operation(summary = "Place a new order")
@@ -126,5 +129,15 @@ public class OrderController {
             return ResponseEntity.ok(ApiResponse.success("Live location not available yet", null));
         }
         return ResponseEntity.ok(ApiResponse.success("Live location fetched successfully", location));
+    }
+
+    @GetMapping("/{orderId}/courier-tracking")
+    @Operation(summary = "Fetch live Shiprocket courier scan timeline for a STANDARD delivery order")
+    public ResponseEntity<ApiResponse<ShiprocketTrackingResponseDTO>> getCourierTracking(
+            Principal principal,
+            @PathVariable UUID orderId) {
+        orderService.getOrderById(principal.getName(), orderId);
+        ShiprocketTrackingResponseDTO tracking = shiprocketService.trackOrder(orderId);
+        return ResponseEntity.ok(ApiResponse.success("Courier tracking fetched successfully", tracking));
     }
 }

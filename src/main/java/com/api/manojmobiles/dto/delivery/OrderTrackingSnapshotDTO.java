@@ -34,6 +34,8 @@ public class OrderTrackingSnapshotDTO {
     /** Courier tracking info for STANDARD deliveries. */
     private String trackingId;
     private String courierPartner;
+    private String courierTrackingUrl;
+    private String shiprocketStatus;
 
     private GeoPointDTO store;
     private GeoPointDTO destination;

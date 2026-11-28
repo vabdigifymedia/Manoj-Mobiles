@@ -4,9 +4,14 @@ import com.api.manojmobiles.dto.ApiResponse;
 import com.api.manojmobiles.dto.delivery.OrderTrackingSnapshotDTO;
 import com.api.manojmobiles.dto.order.OrderResponseDTO;
 import com.api.manojmobiles.dto.order.UpdateOrderStatusRequestDTO;
+import com.api.manojmobiles.dto.shiprocket.ShiprocketDispatchRequestDTO;
+import com.api.manojmobiles.dto.shiprocket.ShiprocketDispatchResponseDTO;
+import com.api.manojmobiles.dto.shiprocket.ShiprocketServiceabilityResponseDTO;
+import com.api.manojmobiles.dto.shiprocket.ShiprocketTrackingResponseDTO;
 import com.api.manojmobiles.service.DeliveryService;
 import com.api.manojmobiles.service.OrderService;
 import com.api.manojmobiles.service.LiveLocationService;
+import com.api.manojmobiles.service.shiprocket.ShiprocketService;
 import com.api.manojmobiles.dto.order.LiveLocationResponseDTO;
 import io.swagger.v3.oas.annotations.Operation;
 import io.swagger.v3.oas.annotations.tags.Tag;
@@ -33,6 +38,7 @@ public class AdminOrderController {
     private final OrderService orderService;
     private final LiveLocationService liveLocationService;
     private final DeliveryService deliveryService;
+    private final ShiprocketService shiprocketService;
 
     @GetMapping
     @Operation(summary = "Get all orders with pagination")
@@ -87,5 +93,40 @@ public class AdminOrderController {
             return ResponseEntity.ok(ApiResponse.success("Live location not available yet", null));
         }
         return ResponseEntity.ok(ApiResponse.success("Live location fetched successfully", location));
+    }
+
+    @GetMapping("/courier/serviceability")
+    @Operation(summary = "Check Shiprocket courier serviceability, rates and ETAs")
+    public ResponseEntity<ApiResponse<ShiprocketServiceabilityResponseDTO>> checkCourierServiceability(
+            @RequestParam(required = false) String pickupPincode,
+            @RequestParam String deliveryPincode,
+            @RequestParam(required = false) Double weight,
+            @RequestParam(defaultValue = "false") boolean cod) {
+        ShiprocketServiceabilityResponseDTO result = shiprocketService.checkServiceability(
+                pickupPincode, deliveryPincode, weight, cod);
+        return ResponseEntity.ok(ApiResponse.success("Courier serviceability fetched successfully", result));
+    }
+
+    @PostMapping("/{orderId}/courier/dispatch")
+    @Operation(summary = "Push order to Shiprocket, assign AWB, schedule pickup and generate shipping label")
+    public ResponseEntity<ApiResponse<ShiprocketDispatchResponseDTO>> dispatchViaShiprocket(
+            @PathVariable UUID orderId,
+            @RequestBody(required = false) ShiprocketDispatchRequestDTO request) {
+        ShiprocketDispatchResponseDTO dispatch = shiprocketService.dispatchOrder(orderId, request);
+        return ResponseEntity.ok(ApiResponse.success(dispatch.getMessage(), dispatch));
+    }
+
+    @PostMapping("/{orderId}/courier/label")
+    @Operation(summary = "Generate or refresh Shiprocket shipping label PDF URL")
+    public ResponseEntity<ApiResponse<String>> generateCourierLabel(@PathVariable UUID orderId) {
+        String labelUrl = shiprocketService.regenerateLabel(orderId);
+        return ResponseEntity.ok(ApiResponse.success("Shipping label generated successfully", labelUrl));
+    }
+
+    @GetMapping("/{orderId}/courier/track")
+    @Operation(summary = "Fetch live scan-by-scan Shiprocket tracking details for an order")
+    public ResponseEntity<ApiResponse<ShiprocketTrackingResponseDTO>> trackOrderViaCourier(@PathVariable UUID orderId) {
+        ShiprocketTrackingResponseDTO tracking = shiprocketService.trackOrder(orderId);
+        return ResponseEntity.ok(ApiResponse.success("Courier tracking fetched successfully", tracking));
     }
 }

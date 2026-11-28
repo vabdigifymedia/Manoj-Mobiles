@@ -27,6 +27,11 @@ public class OrderResponseDTO {
     private DeliveryType deliveryType;
     private String trackingId;
     private String courierPartner;
+    private Long shiprocketOrderId;
+    private Long shiprocketShipmentId;
+    private String shippingLabelUrl;
+    private String courierTrackingUrl;
+    private String shiprocketStatus;
     
     private DeliveryPartnerInfoDTO deliveryPartnerInfo;
 

@@ -896,6 +896,8 @@ public class DeliveryService {
                 .eta(eta)
                 .trackingId(order.getTrackingId())
                 .courierPartner(order.getCourierPartner())
+                .courierTrackingUrl(order.getCourierTrackingUrl())
+                .shiprocketStatus(order.getShiprocketStatus())
                 .store(OrderTrackingSnapshotDTO.GeoPointDTO.builder()
                         .lat(storeLat)
                         .lng(storeLng)

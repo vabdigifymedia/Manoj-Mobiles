@@ -37,4 +37,9 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     List<Order> findTop5ByOrderByPlacedAtDesc();
 
     boolean existsByUserIdAndOrderItemsVariantProductIdAndOrderStatus(UUID userId, UUID productId, OrderStatus status);
+
+    java.util.Optional<Order> findByTrackingId(String trackingId);
+    java.util.Optional<Order> findByShiprocketOrderId(Long shiprocketOrderId);
+    java.util.Optional<Order> findByShiprocketShipmentId(Long shiprocketShipmentId);
+    java.util.Optional<Order> findByOrderNumber(String orderNumber);
 }

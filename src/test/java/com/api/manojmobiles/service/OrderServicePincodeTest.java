@@ -44,6 +44,8 @@ public class OrderServicePincodeTest {
     @Mock private NotificationService notificationService;
     @Mock private com.api.manojmobiles.service.sms.SmsService smsService;
     @Mock private com.api.manojmobiles.service.whatsapp.WhatsAppService whatsAppService;
+    @Mock private com.api.manojmobiles.service.shiprocket.ShiprocketService shiprocketService;
+    @Mock private com.api.manojmobiles.config.ShiprocketProperties shiprocketProperties;
     @Mock private PineLabsPaymentService pineLabsPaymentService;
     @Mock private DeliveryPartnerRepository deliveryPartnerRepository;
     @Mock private GoogleMapsService googleMapsService;
