@@ -73,12 +73,31 @@ public class OrderController {
     }
 
     @PostMapping("/{orderId}/mock-payment")
-    @Operation(summary = "Mock endpoint to simulate successful payment for online orders")
+    @Operation(summary = "Mock endpoint to simulate successful payment for online orders (disabled in production)")
     public ResponseEntity<ApiResponse<OrderResponseDTO>> mockPayment(
             Principal principal,
             @PathVariable UUID orderId) {
         OrderResponseDTO updatedOrder = orderService.mockPayment(orderId);
         return ResponseEntity.ok(ApiResponse.success("Payment successful", updatedOrder));
+    }
+
+    @PostMapping("/{orderId}/verify-payment")
+    @Operation(summary = "Verify live Pine Labs payment status after checkout redirect and return updated order")
+    public ResponseEntity<ApiResponse<OrderResponseDTO>> verifyPayment(
+            Principal principal,
+            @PathVariable UUID orderId) {
+        OrderResponseDTO updatedOrder = orderService.verifyOrderPayment(principal.getName(), orderId);
+        return ResponseEntity.ok(ApiResponse.success("Payment status verified", updatedOrder));
+    }
+
+    @PostMapping("/{orderId}/retry-payment")
+    @Operation(summary = "Generate a fresh Pine Labs checkout URL for an unpaid online order")
+    public ResponseEntity<ApiResponse<OrderResponseDTO>> retryPayment(
+            Principal principal,
+            @PathVariable UUID orderId,
+            @RequestParam(required = false) String returnUrl) {
+        OrderResponseDTO updatedOrder = orderService.retryOrderPayment(principal.getName(), orderId, returnUrl);
+        return ResponseEntity.ok(ApiResponse.success("Payment link generated", updatedOrder));
     }
 
     @PostMapping("/{orderId}/cancel")

@@ -5,6 +5,7 @@ import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.*;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
 import org.springframework.web.client.RestTemplate;
 
 import java.time.Instant;
@@ -14,11 +15,7 @@ import java.util.concurrent.locks.ReentrantLock;
 
 /**
  * Pine Labs (Plural) API configuration.
- * 
- * NOTE: The official pinelabs-java SDK (v0.1.0) has a packaging bug where all classes
- * are in the default (unnamed) package, making them unusable from named Java packages.
- * We use direct REST API calls via RestTemplate instead.
- * 
+ * <p>
  * Implements auto-refreshing OAuth2 token caching with the client_credentials grant.
  */
 @Slf4j
@@ -34,13 +31,23 @@ public class PineLabsConfig {
     @Value("${app.payment.pine-labs.base-url}")
     private String baseUrl;
 
+    @Value("${app.payment.pine-labs.default-callback-url:https://emistore.in}")
+    private String defaultCallbackUrl;
+
     private final ReentrantLock lock = new ReentrantLock();
     private volatile String cachedToken;
     private volatile Instant expiresAt = Instant.EPOCH;
 
     @Bean
     public RestTemplate pineLabsRestTemplate() {
-        return new RestTemplate();
+        return createRestTemplate();
+    }
+
+    private RestTemplate createRestTemplate() {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(10_000);
+        factory.setReadTimeout(20_000);
+        return new RestTemplate(factory);
     }
 
     /**
@@ -48,24 +55,22 @@ public class PineLabsConfig {
      * Thread-safe with double-checked locking.
      */
     public String getAccessToken() {
-        // Check if token is still valid (with 30s buffer)
         if (cachedToken != null && Instant.now().isBefore(expiresAt.minusSeconds(30))) {
             return cachedToken;
         }
 
         lock.lock();
         try {
-            // Double-check after acquiring lock
             if (cachedToken != null && Instant.now().isBefore(expiresAt.minusSeconds(30))) {
                 return cachedToken;
             }
 
-            log.info("Fetching new Pine Labs access token...");
+            log.info("Fetching new Pine Labs access token from {}...", baseUrl);
 
-            RestTemplate restTemplate = new RestTemplate();
+            RestTemplate restTemplate = createRestTemplate();
             HttpHeaders headers = new HttpHeaders();
             headers.setContentType(MediaType.APPLICATION_JSON);
-            headers.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
+            headers.set("User-Agent", "ManojMobiles/1.0");
 
             Map<String, String> body = new HashMap<>();
             body.put("grant_type", "client_credentials");
@@ -87,8 +92,8 @@ public class PineLabsConfig {
             }
 
             cachedToken = responseBody.get("access_token").toString();
-            int expiresIn = responseBody.containsKey("expires_in") 
-                    ? Integer.parseInt(responseBody.get("expires_in").toString()) 
+            int expiresIn = responseBody.containsKey("expires_in")
+                    ? Integer.parseInt(responseBody.get("expires_in").toString())
                     : 3600;
             expiresAt = Instant.now().plusSeconds(expiresIn);
 
@@ -100,7 +105,21 @@ public class PineLabsConfig {
         }
     }
 
+    public void invalidateToken() {
+        lock.lock();
+        try {
+            cachedToken = null;
+            expiresAt = Instant.EPOCH;
+        } finally {
+            lock.unlock();
+        }
+    }
+
     public String getBaseUrl() {
         return baseUrl;
+    }
+
+    public String getDefaultCallbackUrl() {
+        return defaultCallbackUrl;
     }
 }

@@ -1,77 +1,126 @@
 package com.api.manojmobiles.service;
 
 import com.api.manojmobiles.config.PineLabsConfig;
-import com.api.manojmobiles.entity.Order;
-import com.api.manojmobiles.entity.Payment;
-import com.api.manojmobiles.entity.enums.OrderStatus;
-import com.api.manojmobiles.entity.enums.PaymentStatus;
+import com.api.manojmobiles.config.ShiprocketProperties;
+import com.api.manojmobiles.dto.delivery.TrackingEventDTO;
+import com.api.manojmobiles.dto.delivery.TrackingEventType;
+import com.api.manojmobiles.entity.*;
+import com.api.manojmobiles.entity.enums.*;
 import com.api.manojmobiles.exception.BadRequestException;
-import com.api.manojmobiles.repository.OrderRepository;
-import com.api.manojmobiles.repository.PaymentRepository;
-import lombok.RequiredArgsConstructor;
+import com.api.manojmobiles.repository.*;
+import com.api.manojmobiles.service.shiprocket.ShiprocketService;
+import com.api.manojmobiles.service.sms.SmsService;
+import com.api.manojmobiles.service.sms.SmsTemplate;
+import com.api.manojmobiles.service.whatsapp.WhatsAppService;
+import com.api.manojmobiles.service.whatsapp.WhatsAppTemplate;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.http.*;
+import org.springframework.messaging.simp.SimpMessagingTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.client.HttpStatusCodeException;
 import org.springframework.web.client.RestTemplate;
 
+import java.math.BigDecimal;
+import java.math.RoundingMode;
+import java.time.Instant;
 import java.time.LocalDateTime;
-import java.util.HashMap;
-import java.util.Map;
+import java.util.*;
 
 @Slf4j
 @Service
-@RequiredArgsConstructor
 public class PineLabsPaymentService {
 
     private final PineLabsConfig pineLabsConfig;
     private final RestTemplate pineLabsRestTemplate;
     private final PaymentRepository paymentRepository;
     private final OrderRepository orderRepository;
+    private final OrderStatusHistoryRepository statusHistoryRepository;
+    private final ProductVariantRepository productVariantRepository;
+    private final InventoryLogRepository inventoryLogRepository;
+    private final NotificationService notificationService;
+    private final SmsService smsService;
+    private final WhatsAppService whatsAppService;
+    private final SimpMessagingTemplate messagingTemplate;
+    private final ShiprocketService shiprocketService;
+    private final ShiprocketProperties shiprocketProperties;
+
+    @Autowired
+    public PineLabsPaymentService(
+            PineLabsConfig pineLabsConfig,
+            RestTemplate pineLabsRestTemplate,
+            PaymentRepository paymentRepository,
+            OrderRepository orderRepository,
+            OrderStatusHistoryRepository statusHistoryRepository,
+            ProductVariantRepository productVariantRepository,
+            InventoryLogRepository inventoryLogRepository,
+            NotificationService notificationService,
+            SmsService smsService,
+            WhatsAppService whatsAppService,
+            SimpMessagingTemplate messagingTemplate,
+            ShiprocketService shiprocketService,
+            ShiprocketProperties shiprocketProperties) {
+        this.pineLabsConfig = pineLabsConfig;
+        this.pineLabsRestTemplate = pineLabsRestTemplate;
+        this.paymentRepository = paymentRepository;
+        this.orderRepository = orderRepository;
+        this.statusHistoryRepository = statusHistoryRepository;
+        this.productVariantRepository = productVariantRepository;
+        this.inventoryLogRepository = inventoryLogRepository;
+        this.notificationService = notificationService;
+        this.smsService = smsService;
+        this.whatsAppService = whatsAppService;
+        this.messagingTemplate = messagingTemplate;
+        this.shiprocketService = shiprocketService;
+        this.shiprocketProperties = shiprocketProperties;
+    }
+
+    PineLabsPaymentService(
+            PineLabsConfig pineLabsConfig,
+            RestTemplate pineLabsRestTemplate,
+            PaymentRepository paymentRepository,
+            OrderRepository orderRepository) {
+        this(pineLabsConfig, pineLabsRestTemplate, paymentRepository, orderRepository,
+                null, null, null, null, null, null, null, null, null);
+    }
 
     /**
-     * Creates a Pine Labs order and returns the checkout redirect URL.
-     * Amount is sent in paisa (INR smallest unit) as per Pine Labs API spec.
+     * Creates a Pine Labs Plural v2 checkout order and returns the hosted redirect URL.
+     * Amount is sent in paisa (INR smallest unit).
      */
     public String createPaymentOrder(Order order, Payment payment, String returnUrl) {
         try {
-            String token = pineLabsConfig.getAccessToken();
-
-            HttpHeaders headers = new HttpHeaders();
-            headers.setContentType(MediaType.APPLICATION_JSON);
-            headers.setBearerAuth(token);
-            headers.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
-            headers.set("Request-ID", java.util.UUID.randomUUID().toString());
-            headers.set("Request-Timestamp", java.time.Instant.now().toString());
-
-            // Pine Labs expects amount in smallest currency unit (paisa for INR)
-            int amountInPaisa = order.getTotalAmount()
-                    .multiply(java.math.BigDecimal.valueOf(100))
-                    .intValue();
+            long amountInPaisa = order.getTotalAmount()
+                    .multiply(BigDecimal.valueOf(100))
+                    .setScale(0, RoundingMode.HALF_UP)
+                    .longValue();
 
             Map<String, Object> orderAmount = new HashMap<>();
             orderAmount.put("value", amountInPaisa);
             orderAmount.put("currency", "INR");
 
-            Map<String, Object> body = new HashMap<>();
+            Map<String, Object> body = new LinkedHashMap<>();
             body.put("merchant_order_reference", order.getOrderNumber());
             body.put("order_amount", orderAmount);
-            if (returnUrl != null && !returnUrl.trim().isEmpty()) {
-                // AWS CloudFront WAF on Pine Labs blocks requests containing "localhost" or "127.0.0.1" (SSRF protection).
-                // Replace localhost / 127.0.0.1 with lvh.me (a public domain that resolves to 127.0.0.1 locally).
-                String sanitizedReturnUrl = returnUrl.trim()
-                        .replace("://localhost", "://lvh.me")
-                        .replace("://127.0.0.1", "://lvh.me");
-                body.put("return_url", sanitizedReturnUrl);
+            body.put("integration_mode", "REDIRECT");
+
+            String effectiveCallback = resolveCallbackUrl(order, returnUrl);
+            if (effectiveCallback != null) {
+                body.put("callback_url", effectiveCallback);
             }
 
-            HttpEntity<Map<String, Object>> request = new HttpEntity<>(body, headers);
+            User user = order.getUser();
+            if (user != null) {
+                Map<String, Object> customer = buildCustomerPayload(user);
+                body.put("purchase_details", Map.of("customer", customer));
+            }
 
-            ResponseEntity<Map<String, Object>> response = pineLabsRestTemplate.exchange(
+            ResponseEntity<Map<String, Object>> response = exchangeWithAuth(
                     pineLabsConfig.getBaseUrl() + "/api/checkout/v1/orders",
                     HttpMethod.POST,
-                    request,
-                    new org.springframework.core.ParameterizedTypeReference<Map<String, Object>>() {}
+                    body
             );
 
             Map<String, Object> responseBody = response.getBody();
@@ -79,19 +128,10 @@ public class PineLabsPaymentService {
                 throw new BadRequestException("Empty response from Pine Labs");
             }
 
-            @SuppressWarnings("unchecked")
-            Map<String, Object> data = (responseBody.containsKey("data") && responseBody.get("data") instanceof Map)
-                    ? (Map<String, Object>) responseBody.get("data")
-                    : responseBody;
+            Map<String, Object> data = unwrapData(responseBody);
+            String plOrderId = extractString(data, responseBody, "order_id");
+            String redirectUrl = extractString(data, responseBody, "redirect_url");
 
-            String plOrderId = data.get("order_id") != null 
-                    ? data.get("order_id").toString() 
-                    : (responseBody.get("order_id") != null ? responseBody.get("order_id").toString() : null);
-            String redirectUrl = data.get("redirect_url") != null 
-                    ? data.get("redirect_url").toString() 
-                    : (responseBody.get("redirect_url") != null ? responseBody.get("redirect_url").toString() : null);
-
-            // Store the Pine Labs order ID in our Payment entity
             if (plOrderId != null) {
                 payment.setPgTransactionId(plOrderId);
                 paymentRepository.save(payment);
@@ -102,6 +142,8 @@ public class PineLabsPaymentService {
 
             return redirectUrl;
 
+        } catch (BadRequestException e) {
+            throw e;
         } catch (Exception e) {
             log.error("Failed to create Pine Labs payment for order {}: {}",
                     order.getOrderNumber(), e.getMessage(), e);
@@ -110,30 +152,55 @@ public class PineLabsPaymentService {
     }
 
     /**
-     * Fetches the current payment status from Pine Labs and updates our database accordingly.
-     * Called by the webhook controller or can be used for polling.
+     * Fetches the current payment status from Pine Labs and updates our database idempotently.
+     * Called by the webhook controller or verify-payment endpoint.
      */
     @Transactional
     public void syncPaymentStatus(String pgOrderId) {
-        Payment payment = paymentRepository.findByPgTransactionId(pgOrderId)
+        if (pgOrderId == null || pgOrderId.isBlank()) {
+            return;
+        }
+        Payment payment = paymentRepository.findByPgTransactionId(pgOrderId.trim())
                 .orElseThrow(() -> new BadRequestException("Payment not found for PG order: " + pgOrderId));
+        syncPaymentEntity(payment, pgOrderId.trim());
+    }
+
+    @Transactional
+    public void syncPaymentStatusByOrderNumber(String orderNumber) {
+        if (orderNumber == null || orderNumber.isBlank()) {
+            return;
+        }
+        Order order = orderRepository.findByOrderNumber(orderNumber.trim())
+                .orElseThrow(() -> new BadRequestException("Order not found for reference: " + orderNumber));
+        Payment payment = paymentRepository.findByOrderId(order.getId())
+                .orElseThrow(() -> new BadRequestException("Payment not found for order: " + orderNumber));
+        if (payment.getPgTransactionId() == null || payment.getPgTransactionId().isBlank()) {
+            log.warn("Cannot sync Pine Labs status for {} — pgTransactionId is null", orderNumber);
+            return;
+        }
+        syncPaymentEntity(payment, payment.getPgTransactionId());
+    }
+
+    @Transactional
+    public void syncPaymentStatusForOrder(Order order, Payment payment) {
+        if (payment == null || payment.getPgTransactionId() == null || payment.getPgTransactionId().isBlank()) {
+            throw new BadRequestException("No Pine Labs transaction initiated for this order");
+        }
+        syncPaymentEntity(payment, payment.getPgTransactionId());
+    }
+
+    private void syncPaymentEntity(Payment payment, String pgOrderId) {
+        if (payment.getStatus() == PaymentStatus.SUCCESS) {
+            log.info("Payment {} for order {} already marked SUCCESS, skipping duplicate sync",
+                    pgOrderId, payment.getOrder().getOrderNumber());
+            return;
+        }
 
         try {
-            String token = pineLabsConfig.getAccessToken();
-
-            HttpHeaders headers = new HttpHeaders();
-            headers.setBearerAuth(token);
-            headers.set("User-Agent", "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36");
-            headers.set("Request-ID", java.util.UUID.randomUUID().toString());
-            headers.set("Request-Timestamp", java.time.Instant.now().toString());
-
-            HttpEntity<Void> request = new HttpEntity<>(headers);
-
-            ResponseEntity<Map<String, Object>> response = pineLabsRestTemplate.exchange(
+            ResponseEntity<Map<String, Object>> response = exchangeWithAuth(
                     pineLabsConfig.getBaseUrl() + "/api/pay/v1/orders/" + pgOrderId,
                     HttpMethod.GET,
-                    request,
-                    new org.springframework.core.ParameterizedTypeReference<Map<String, Object>>() {}
+                    null
             );
 
             Map<String, Object> responseBody = response.getBody();
@@ -142,41 +209,287 @@ public class PineLabsPaymentService {
                 return;
             }
 
-            @SuppressWarnings("unchecked")
-            Map<String, Object> data = (responseBody.containsKey("data") && responseBody.get("data") instanceof Map)
-                    ? (Map<String, Object>) responseBody.get("data")
-                    : responseBody;
-
-            String status = data.get("status") != null 
-                    ? data.get("status").toString() 
-                    : (responseBody.get("status") != null ? responseBody.get("status").toString() : "UNKNOWN");
+            Map<String, Object> data = unwrapData(responseBody);
+            String status = Optional.ofNullable(extractString(data, responseBody, "status")).orElse("UNKNOWN");
             log.info("Pine Labs status for order {}: {}", pgOrderId, status);
 
             Order order = payment.getOrder();
+            String paymentMode = extractPaymentMode(data);
 
-            if ("CHARGED".equalsIgnoreCase(status) || "CAPTURED".equalsIgnoreCase(status) 
+            if ("CHARGED".equalsIgnoreCase(status) || "CAPTURED".equalsIgnoreCase(status)
                     || "PROCESSED".equalsIgnoreCase(status) || "SUCCESS".equalsIgnoreCase(status)) {
                 payment.setStatus(PaymentStatus.SUCCESS);
                 payment.setPaidAt(LocalDateTime.now());
                 payment.setTxnId(pgOrderId);
+                if (paymentMode != null) {
+                    payment.setPaymentMode(paymentMode);
+                }
                 order.setOrderStatus(OrderStatus.CONFIRMED);
                 order.setUpdatedAt(LocalDateTime.now());
+
+                paymentRepository.save(payment);
+                orderRepository.save(order);
+
                 log.info("Payment SUCCESS for order {}", order.getOrderNumber());
+                onPaymentConfirmed(order, payment);
+
             } else if ("FAILED".equalsIgnoreCase(status) || "CANCELLED".equalsIgnoreCase(status)) {
+                if (order.getOrderStatus() == OrderStatus.PAYMENT_FAILED
+                        || order.getOrderStatus() == OrderStatus.CANCELLED) {
+                    return;
+                }
                 payment.setStatus(PaymentStatus.FAILED);
                 order.setOrderStatus(OrderStatus.PAYMENT_FAILED);
                 order.setUpdatedAt(LocalDateTime.now());
+
+                paymentRepository.save(payment);
+                orderRepository.save(order);
+
                 log.info("Payment FAILED for order {}", order.getOrderNumber());
+                onPaymentFailed(order, payment);
+
             } else {
                 log.info("Pine Labs status '{}' - no DB change for order {}", status, order.getOrderNumber());
-                return; // PENDING or other intermediate status
             }
-
-            paymentRepository.save(payment);
-            orderRepository.save(order);
 
         } catch (Exception e) {
             log.error("Failed to sync Pine Labs status for {}: {}", pgOrderId, e.getMessage(), e);
         }
+    }
+
+    private void onPaymentConfirmed(Order order, Payment payment) {
+        if (statusHistoryRepository != null) {
+            statusHistoryRepository.save(OrderStatusHistory.builder()
+                    .order(order)
+                    .status(OrderStatus.CONFIRMED)
+                    .changedAt(LocalDateTime.now())
+                    .note("Online payment verified via Pine Labs (TXN: " + payment.getTxnId() + ")")
+                    .updatedBy("PINELABS")
+                    .build());
+        }
+
+        broadcastTrackingStatus(order, OrderStatus.CONFIRMED, "Payment confirmed! Preparing your order.");
+
+        if (notificationService != null && order.getUser() != null) {
+            notificationService.createNotification(
+                    order.getUser(),
+                    "Payment Successful",
+                    "Payment for order " + order.getOrderNumber() + " was successful. Your order is confirmed.",
+                    NotificationType.ORDER_UPDATE
+            );
+        }
+
+        User user = order.getUser();
+        if (user != null && user.getPhone() != null && !user.getPhone().isBlank()) {
+            String amt = payment.getAmount() != null ? payment.getAmount().toString() : "0";
+            if (smsService != null) {
+                smsService.sendSms(user.getPhone(), SmsTemplate.ORDER_CONFIRMED, amt, order.getOrderNumber());
+            }
+            if (whatsAppService != null) {
+                whatsAppService.sendOrderConfirmed(user.getPhone(), user.getName(), order.getOrderNumber(), amt);
+            }
+        }
+
+        if (shiprocketProperties != null && shiprocketProperties.isAutoCreateOnConfirm()
+                && shiprocketService != null && shiprocketService.isConfigured()
+                && order.getDeliveryType() == DeliveryType.STANDARD) {
+            try {
+                shiprocketService.dispatchOrder(order.getId(), null);
+            } catch (Exception ex) {
+                log.warn("Auto Shiprocket dispatch skipped/failed for order {}: {}",
+                        order.getOrderNumber(), ex.getMessage());
+            }
+        }
+    }
+
+    private void onPaymentFailed(Order order, Payment payment) {
+        // Restore reserved stock once on failure
+        if (productVariantRepository != null && order.getOrderItems() != null) {
+            for (OrderItem item : order.getOrderItems()) {
+                try {
+                    ProductVariant variant = productVariantRepository.findForUpdateById(item.getVariant().getId())
+                            .orElse(null);
+                    if (variant != null) {
+                        variant.setStockQty(variant.getStockQty() + item.getQty());
+                        if (variant.getStockQty() > 5) {
+                            variant.setStockStatus(StockStatus.IN_STOCK);
+                        } else if (variant.getStockQty() > 0) {
+                            variant.setStockStatus(StockStatus.LIMITED_STOCK);
+                        }
+                        productVariantRepository.save(variant);
+                        if (inventoryLogRepository != null) {
+                            inventoryLogRepository.save(InventoryLog.builder()
+                                    .variant(variant)
+                                    .changeQty(item.getQty())
+                                    .reason(InventoryReason.RETURN)
+                                    .build());
+                        }
+                    }
+                } catch (Exception ex) {
+                    log.warn("Failed to restore stock on payment failure for order {}: {}",
+                            order.getOrderNumber(), ex.getMessage());
+                }
+            }
+        }
+
+        if (statusHistoryRepository != null) {
+            statusHistoryRepository.save(OrderStatusHistory.builder()
+                    .order(order)
+                    .status(OrderStatus.PAYMENT_FAILED)
+                    .changedAt(LocalDateTime.now())
+                    .note("Online payment failed via Pine Labs")
+                    .updatedBy("PINELABS")
+                    .build());
+        }
+
+        broadcastTrackingStatus(order, OrderStatus.PAYMENT_FAILED, "Payment failed for this order.");
+
+        if (notificationService != null && order.getUser() != null) {
+            notificationService.createNotification(
+                    order.getUser(),
+                    "Payment Failed",
+                    "Payment for order " + order.getOrderNumber() + " failed. Please place a new order or retry.",
+                    NotificationType.ORDER_UPDATE
+            );
+        }
+
+        User user = order.getUser();
+        if (user != null && user.getPhone() != null && !user.getPhone().isBlank()) {
+            String amt = payment.getAmount() != null ? payment.getAmount().toString() : "0";
+            if (smsService != null) {
+                smsService.sendSms(user.getPhone(), SmsTemplate.PAYMENT_FAILED, order.getOrderNumber(), amt, "+919876543210");
+            }
+            if (whatsAppService != null) {
+                whatsAppService.sendTemplate(user.getPhone(), user.getName(), WhatsAppTemplate.PAYMENT_FAILED,
+                        order.getOrderNumber(), "₹" + amt);
+            }
+        }
+    }
+
+    private void broadcastTrackingStatus(Order order, OrderStatus status, String message) {
+        if (messagingTemplate == null) return;
+        try {
+            TrackingEventDTO event = TrackingEventDTO.builder()
+                    .eventType(TrackingEventType.STATUS_CHANGE)
+                    .orderId(order.getId())
+                    .orderNumber(order.getOrderNumber())
+                    .status(status)
+                    .eta(order.getExpectedDeliveryDate())
+                    .message(message)
+                    .timestamp(LocalDateTime.now())
+                    .build();
+            if (order.getUser() != null) {
+                String principal = order.getUser().getEmail() != null && !order.getUser().getEmail().isBlank()
+                        ? order.getUser().getEmail() : order.getUser().getPhone();
+                if (principal != null) {
+                    messagingTemplate.convertAndSendToUser(principal, "/queue/order-tracking", event);
+                }
+            }
+            messagingTemplate.convertAndSend("/topic/orders/" + order.getId() + "/tracking", event);
+        } catch (Exception ex) {
+            log.warn("Failed to broadcast payment status event for {}: {}", order.getOrderNumber(), ex.getMessage());
+        }
+    }
+
+    private ResponseEntity<Map<String, Object>> exchangeWithAuth(String url, HttpMethod method, Object body) {
+        String token = pineLabsConfig.getAccessToken();
+        try {
+            return doExchange(url, method, body, token);
+        } catch (HttpStatusCodeException ex) {
+            if (ex.getStatusCode() == HttpStatus.UNAUTHORIZED) {
+                log.info("Pine Labs token rejected (401), refreshing token and retrying");
+                pineLabsConfig.invalidateToken();
+                String freshToken = pineLabsConfig.getAccessToken();
+                return doExchange(url, method, body, freshToken);
+            }
+            throw ex;
+        }
+    }
+
+    private ResponseEntity<Map<String, Object>> doExchange(String url, HttpMethod method, Object body, String token) {
+        HttpHeaders headers = new HttpHeaders();
+        headers.setContentType(MediaType.APPLICATION_JSON);
+        headers.setBearerAuth(token);
+        headers.set("User-Agent", "ManojMobiles/1.0");
+        headers.set("Request-ID", UUID.randomUUID().toString());
+        headers.set("Request-Timestamp", Instant.now().toString());
+
+        HttpEntity<?> entity = body != null ? new HttpEntity<>(body, headers) : new HttpEntity<>(headers);
+        return pineLabsRestTemplate.exchange(url, method, entity, new ParameterizedTypeReference<Map<String, Object>>() {});
+    }
+
+    private String resolveCallbackUrl(Order order, String returnUrl) {
+        String raw = returnUrl;
+        if (raw == null || raw.trim().isEmpty()) {
+            String base = pineLabsConfig.getDefaultCallbackUrl();
+            if (base != null && !base.isBlank() && order.getId() != null) {
+                raw = base.replaceAll("/+$", "") + "/orders/" + order.getId() + "/payment-status";
+            }
+        }
+        if (raw == null || raw.trim().isEmpty()) {
+            return null;
+        }
+        // AWS CloudFront WAF on Pine Labs blocks requests containing "localhost" or "127.0.0.1" (SSRF protection).
+        return raw.trim()
+                .replace("://localhost", "://lvh.me")
+                .replace("://127.0.0.1", "://lvh.me");
+    }
+
+    private Map<String, Object> buildCustomerPayload(User user) {
+        String fullName = (user.getName() != null && !user.getName().isBlank()) ? user.getName().trim() : "Customer";
+        String[] parts = fullName.split("\\s+", 2);
+        Map<String, Object> customer = new LinkedHashMap<>();
+        customer.put("first_name", parts[0]);
+        if (parts.length > 1) {
+            customer.put("last_name", parts[1]);
+        }
+        if (user.getEmail() != null && !user.getEmail().isBlank()) {
+            customer.put("email_id", user.getEmail().trim());
+        }
+        if (user.getPhone() != null && !user.getPhone().isBlank()) {
+            String digits = user.getPhone().replaceAll("[^0-9]", "");
+            if (digits.length() > 10 && digits.startsWith("91")) {
+                digits = digits.substring(digits.length() - 10);
+            }
+            if (!digits.isBlank()) {
+                customer.put("mobile_number", digits);
+                customer.put("country_code", "91");
+            }
+        }
+        if (user.getId() != null) {
+            customer.put("customer_id", user.getId().toString());
+        }
+        return customer;
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> unwrapData(Map<String, Object> responseBody) {
+        Object dataObj = responseBody.get("data");
+        if (dataObj instanceof Map<?, ?> map) {
+            return (Map<String, Object>) map;
+        }
+        return responseBody;
+    }
+
+    private String extractString(Map<String, Object> primary, Map<String, Object> fallback, String key) {
+        if (primary != null && primary.get(key) != null) {
+            return primary.get(key).toString();
+        }
+        if (fallback != null && fallback.get(key) != null) {
+            return fallback.get(key).toString();
+        }
+        return null;
+    }
+
+    @SuppressWarnings("unchecked")
+    private String extractPaymentMode(Map<String, Object> data) {
+        if (data == null) return null;
+        if (data.get("payment_mode") != null) return data.get("payment_mode").toString();
+        Object paymentsObj = data.get("payments");
+        if (paymentsObj instanceof List<?> list && !list.isEmpty() && list.get(0) instanceof Map<?, ?> first) {
+            Object method = first.get("payment_method");
+            if (method != null) return method.toString();
+        }
+        return null;
     }
 }

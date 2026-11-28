@@ -21,6 +21,7 @@ import com.api.manojmobiles.service.shiprocket.ShiprocketService;
 import com.api.manojmobiles.service.whatsapp.WhatsAppService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.stereotype.Service;
@@ -68,6 +69,9 @@ public class OrderService {
         private final DeliveryAgentRepository deliveryAgentRepository;
         private final ShipmentRepository shipmentRepository;
         private final LiveLocationService liveLocationService;
+
+        @Value("${app.payment.mock-enabled:false}")
+        private boolean mockPaymentEnabled;
 
         @Transactional
         public OrderResponseDTO placeOrder(String username, PlaceOrderRequestDTO request) {
@@ -501,6 +505,9 @@ public class OrderService {
 
         @Transactional
         public OrderResponseDTO mockPayment(UUID orderId) {
+                if (!mockPaymentEnabled) {
+                        throw new BadRequestException("Mock payment is disabled in production");
+                }
                 Order order = orderRepository.findById(orderId)
                                 .orElseThrow(() -> new ResourceNotFoundException("Order not found"));
 
@@ -565,6 +572,65 @@ public class OrderService {
                 tryAutoDispatchShiprocket(order);
 
                 return mapToDTO(order, order.getOrderItems(), payment);
+        }
+
+        @Transactional
+        public OrderResponseDTO verifyOrderPayment(String username, UUID orderId) {
+                Order order = orderRepository.findById(orderId)
+                                .orElseThrow(() -> new ResourceNotFoundException("Order not found"));
+
+                User user = userRepository.findByEmail(username)
+                                .orElseGet(() -> userRepository.findByPhone(username)
+                                                .orElseThrow(() -> new ResourceNotFoundException("User not found")));
+
+                if (!order.getUser().getId().equals(user.getId())) {
+                        throw new org.springframework.security.access.AccessDeniedException(
+                                        "You do not have access to this order");
+                }
+
+                Payment payment = paymentRepository.findByOrderId(orderId)
+                                .orElseThrow(() -> new ResourceNotFoundException("Payment not found for order"));
+
+                if (payment.getMethod() != PaymentMethod.COD && payment.getStatus() != PaymentStatus.SUCCESS) {
+                        pineLabsPaymentService.syncPaymentStatusForOrder(order, payment);
+                }
+
+                Order refreshedOrder = orderRepository.findById(orderId).orElse(order);
+                Payment refreshedPayment = paymentRepository.findByOrderId(orderId).orElse(payment);
+                return mapToDTO(refreshedOrder, refreshedOrder.getOrderItems(), refreshedPayment);
+        }
+
+        @Transactional
+        public OrderResponseDTO retryOrderPayment(String username, UUID orderId, String returnUrl) {
+                Order order = orderRepository.findById(orderId)
+                                .orElseThrow(() -> new ResourceNotFoundException("Order not found"));
+
+                User user = userRepository.findByEmail(username)
+                                .orElseGet(() -> userRepository.findByPhone(username)
+                                                .orElseThrow(() -> new ResourceNotFoundException("User not found")));
+
+                if (!order.getUser().getId().equals(user.getId())) {
+                        throw new org.springframework.security.access.AccessDeniedException(
+                                        "You do not have access to this order");
+                }
+
+                Payment payment = paymentRepository.findByOrderId(orderId)
+                                .orElseThrow(() -> new ResourceNotFoundException("Payment not found for order"));
+
+                if (payment.getMethod() == PaymentMethod.COD) {
+                        throw new BadRequestException("Cannot initiate online payment for COD order");
+                }
+                if (payment.getStatus() == PaymentStatus.SUCCESS) {
+                        throw new BadRequestException("Payment is already completed for this order");
+                }
+                if (order.getOrderStatus() == OrderStatus.CANCELLED || order.getOrderStatus() == OrderStatus.PAYMENT_FAILED) {
+                        throw new BadRequestException("Cannot retry payment for order in status: " + order.getOrderStatus());
+                }
+
+                String paymentUrl = pineLabsPaymentService.createPaymentOrder(order, payment, returnUrl);
+                OrderResponseDTO dto = mapToDTO(order, order.getOrderItems(), payment);
+                dto.setPaymentUrl(paymentUrl);
+                return dto;
         }
 
         @Transactional(readOnly = true)
