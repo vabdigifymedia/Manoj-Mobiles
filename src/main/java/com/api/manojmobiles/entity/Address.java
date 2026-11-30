@@ -29,6 +29,12 @@ public class Address {
     @NotBlank
     private String label;
 
+    private String recipientName;
+
+    private String phone;
+
+    private String landmark;
+
     @NotBlank
     private String addressLine;
 

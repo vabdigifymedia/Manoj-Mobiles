@@ -13,9 +13,14 @@ public class ReturnRequestResponseDTO {
     private UUID id;
     private UUID orderId;
     private String orderNumber;
+    private String customerName;
+    private String customerEmail;
+    private String customerPhone;
     private UUID orderItemId;
+    private String sku;
     private String productName;
     private String variantName;
+    private Integer qty;
     private String reason;
     private ReturnStatus status;
     private BigDecimal refundAmount;

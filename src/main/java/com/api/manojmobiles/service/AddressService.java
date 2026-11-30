@@ -55,9 +55,15 @@ public class AddressService {
             resetDefaultAddress(user.getId());
         }
 
+        String recipientName = resolveRecipientName(request.getRecipientName(), user);
+        String phone = resolveAddressPhone(request.getPhone(), user);
+
         Address address = Address.builder()
                 .user(user)
                 .label(request.getLabel())
+                .recipientName(recipientName)
+                .phone(phone)
+                .landmark(cleanOptionalText(request.getLandmark()))
                 .addressLine(request.getAddressLine())
                 .city(request.getCity())
                 .state(request.getState())
@@ -83,6 +89,9 @@ public class AddressService {
         }
 
         address.setLabel(request.getLabel());
+        address.setRecipientName(resolveRecipientName(request.getRecipientName(), user));
+        address.setPhone(resolveAddressPhone(request.getPhone(), user));
+        address.setLandmark(cleanOptionalText(request.getLandmark()));
         address.setAddressLine(request.getAddressLine());
         address.setCity(request.getCity());
         address.setState(request.getState());
@@ -142,12 +151,47 @@ public class AddressService {
         });
     }
 
+    private String resolveRecipientName(String requestedName, User user) {
+        if (requestedName != null && !requestedName.isBlank()) {
+            return requestedName.trim();
+        }
+        return user != null && user.getName() != null ? user.getName().trim() : null;
+    }
+
+    private String resolveAddressPhone(String requestedPhone, User user) {
+        if (requestedPhone != null && !requestedPhone.isBlank()) {
+            String digits = requestedPhone.replaceAll("[^0-9]", "");
+            if (digits.length() > 10) {
+                digits = digits.substring(digits.length() - 10);
+            }
+            if (digits.length() != 10) {
+                throw new BadRequestException("Address phone number must be 10 digits");
+            }
+            return digits;
+        }
+        return user != null ? user.getPhone() : null;
+    }
+
+    private String cleanOptionalText(String value) {
+        return (value != null && !value.isBlank()) ? value.trim() : null;
+    }
+
     private AddressResponseDTO mapToDTO(Address address) {
         Double effectiveLat = address.getLat() != null ? address.getLat() : address.getLatitude();
         Double effectiveLng = address.getLng() != null ? address.getLng() : address.getLongitude();
+        User owner = address.getUser();
+        String effectiveName = (address.getRecipientName() != null && !address.getRecipientName().isBlank())
+                ? address.getRecipientName()
+                : (owner != null ? owner.getName() : null);
+        String effectivePhone = (address.getPhone() != null && !address.getPhone().isBlank())
+                ? address.getPhone()
+                : (owner != null ? owner.getPhone() : null);
         return AddressResponseDTO.builder()
                 .id(address.getId())
                 .label(address.getLabel())
+                .recipientName(effectiveName)
+                .phone(effectivePhone)
+                .landmark(address.getLandmark())
                 .addressLine(address.getAddressLine())
                 .city(address.getCity())
                 .state(address.getState())

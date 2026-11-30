@@ -487,12 +487,19 @@ public class ShiprocketService {
             throw new BadRequestException("Order has no shipping address");
         }
 
-        String fullName = safeText(user != null ? user.getName() : null, "Customer");
+        String fullName = safeText(
+                addr.getRecipientName() != null && !addr.getRecipientName().isBlank()
+                        ? addr.getRecipientName()
+                        : (user != null ? user.getName() : null),
+                "Customer");
         String[] nameParts = fullName.trim().split("\\s+", 2);
         String firstName = nameParts[0];
         String lastName = nameParts.length > 1 ? nameParts[1] : ".";
 
-        String rawPhone = user != null && user.getPhone() != null ? user.getPhone().replaceAll("[^0-9]", "") : "";
+        String preferredPhone = (addr.getPhone() != null && !addr.getPhone().isBlank())
+                ? addr.getPhone()
+                : (user != null ? user.getPhone() : null);
+        String rawPhone = preferredPhone != null ? preferredPhone.replaceAll("[^0-9]", "") : "";
         if (rawPhone.length() > 10) {
             rawPhone = rawPhone.substring(rawPhone.length() - 10);
         }
@@ -533,7 +540,11 @@ public class ShiprocketService {
         payload.put("pickup_location", pickupLocation);
         payload.put("billing_customer_name", firstName);
         payload.put("billing_last_name", lastName);
-        payload.put("billing_address", safeText(addr.getAddressLine(), "Address"));
+        String fullAddressLine = safeText(addr.getAddressLine(), "Address");
+        if (addr.getLandmark() != null && !addr.getLandmark().isBlank()) {
+            fullAddressLine = fullAddressLine + ", " + addr.getLandmark().trim();
+        }
+        payload.put("billing_address", fullAddressLine);
         payload.put("billing_city", safeText(addr.getCity(), "City"));
         payload.put("billing_pincode", safeText(addr.getPincode(), ""));
         payload.put("billing_state", safeText(addr.getState(), "State"));

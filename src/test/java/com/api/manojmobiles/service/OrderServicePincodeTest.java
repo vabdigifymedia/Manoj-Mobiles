@@ -78,6 +78,7 @@ public class OrderServicePincodeTest {
         UUID userId = UUID.randomUUID();
         user = User.builder()
                 .id(userId)
+                .name("Ankur Buyer")
                 .email("buyer@example.com")
                 .phone("9876543210")
                 .build();
@@ -86,6 +87,9 @@ public class OrderServicePincodeTest {
                 .id(UUID.randomUUID())
                 .user(user)
                 .label("Home")
+                .recipientName("Rahul Receiver")
+                .phone("9988776655")
+                .landmark("Near Metro Gate 2")
                 .addressLine("123 Street")
                 .city("Mumbai")
                 .state("Maharashtra")
@@ -99,6 +103,7 @@ public class OrderServicePincodeTest {
 
         variant = new ProductVariant();
         variant.setId(UUID.randomUUID());
+        variant.setSku("SKU-X-128");
         variant.setProduct(product);
         variant.setVariantName("Smartphone X (128GB)");
         variant.setStockQty(10);
@@ -278,6 +283,7 @@ public class OrderServicePincodeTest {
                 .amount(BigDecimal.valueOf(30000))
                 .status(PaymentStatus.SUCCESS)
                 .pgTransactionId("v1-paid-123")
+                .paymentMode("UPI")
                 .build();
 
         when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
@@ -292,6 +298,15 @@ public class OrderServicePincodeTest {
         OrderResponseDTO result = orderService.cancelOrder("buyer@example.com", orderId, cancelReq);
 
         assertEquals(OrderStatus.CANCELLED, result.getOrderStatus());
+        assertEquals("Ankur Buyer", result.getCustomerName());
+        assertEquals("buyer@example.com", result.getCustomerEmail());
+        assertEquals("9876543210", result.getCustomerPhone());
+        assertEquals("Rahul Receiver", result.getAddress().getRecipientName());
+        assertEquals("9988776655", result.getAddress().getPhone());
+        assertEquals("Near Metro Gate 2", result.getAddress().getLandmark());
+        assertEquals("v1-paid-123", result.getPgTransactionId());
+        assertEquals("UPI", result.getPaymentMode());
+        assertEquals("SKU-X-128", result.getOrderItems().get(0).getSku());
         assertEquals(6, variant.getStockQty());
         assertEquals(StockStatus.IN_STOCK, variant.getStockStatus());
         verify(pineLabsPaymentService).initiateRefund(

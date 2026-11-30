@@ -23,6 +23,11 @@ public class OrderResponseDTO {
     private UUID id;
     private String orderNumber;
     private OrderStatus orderStatus;
+
+    private UUID userId;
+    private String customerName;
+    private String customerEmail;
+    private String customerPhone;
     
     private DeliveryType deliveryType;
     private String trackingId;
@@ -46,14 +51,18 @@ public class OrderResponseDTO {
     private PaymentMethod paymentMethod;
     private PaymentStatus paymentStatus;
     private String txnId;
+    private String pgTransactionId;
+    private String paymentMode;
     private LocalDateTime paidAt;
     private String refundId;
     private LocalDateTime refundedAt;
     
     private LocalDateTime placedAt;
+    private LocalDateTime updatedAt;
     private LocalDateTime expectedDeliveryDate;
 
     private String paymentUrl; // Pine Labs checkout URL for online payments
 
     private List<OrderItemResponseDTO> orderItems;
+    private List<OrderStatusHistoryDTO> statusHistory;
 }

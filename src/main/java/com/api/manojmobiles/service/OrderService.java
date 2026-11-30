@@ -838,6 +838,7 @@ public class OrderService {
                         itemDTOs = items.stream().map(item -> OrderItemResponseDTO.builder()
                                         .id(item.getId())
                                         .variantId(item.getVariant().getId())
+                                        .sku(item.getVariant().getSku())
                                         .variantName(item.getVariant().getVariantName())
                                         .productName(item.getVariant().getProduct().getName())
                                         .primaryImageUrl(item.getVariant().getImages() != null
@@ -850,22 +851,58 @@ public class OrderService {
                                         .build()).collect(Collectors.toList());
                 }
 
-                AddressResponseDTO addressDTO = AddressResponseDTO.builder()
-                                .id(order.getAddress().getId())
-                                .label(order.getAddress().getLabel())
-                                .addressLine(order.getAddress().getAddressLine())
-                                .city(order.getAddress().getCity())
-                                .state(order.getAddress().getState())
-                                .pincode(order.getAddress().getPincode())
-                                .lat(order.getAddress().getLat())
-                                .lng(order.getAddress().getLng())
-                                .isDefault(order.getAddress().getIsDefault())
-                                .build();
+                User customer = order.getUser();
+                Address addr = order.getAddress();
+                AddressResponseDTO addressDTO = null;
+                if (addr != null) {
+                        Double effectiveLat = addr.getLat() != null ? addr.getLat() : addr.getLatitude();
+                        Double effectiveLng = addr.getLng() != null ? addr.getLng() : addr.getLongitude();
+                        String recipientName = (addr.getRecipientName() != null && !addr.getRecipientName().isBlank())
+                                        ? addr.getRecipientName()
+                                        : (customer != null ? customer.getName() : null);
+                        String addressPhone = (addr.getPhone() != null && !addr.getPhone().isBlank())
+                                        ? addr.getPhone()
+                                        : (customer != null ? customer.getPhone() : null);
+                        addressDTO = AddressResponseDTO.builder()
+                                        .id(addr.getId())
+                                        .label(addr.getLabel())
+                                        .recipientName(recipientName)
+                                        .phone(addressPhone)
+                                        .landmark(addr.getLandmark())
+                                        .addressLine(addr.getAddressLine())
+                                        .city(addr.getCity())
+                                        .state(addr.getState())
+                                        .pincode(addr.getPincode())
+                                        .lat(effectiveLat)
+                                        .lng(effectiveLng)
+                                        .latitude(effectiveLat)
+                                        .longitude(effectiveLng)
+                                        .isDefault(addr.getIsDefault())
+                                        .build();
+                }
+
+                List<com.api.manojmobiles.dto.order.OrderStatusHistoryDTO> historyDTOs = statusHistoryRepository != null
+                                && order.getId() != null
+                                                ? statusHistoryRepository.findByOrderIdOrderByChangedAtAsc(order.getId())
+                                                                .stream()
+                                                                .map(h -> com.api.manojmobiles.dto.order.OrderStatusHistoryDTO
+                                                                                .builder()
+                                                                                .status(h.getStatus())
+                                                                                .changedAt(h.getChangedAt())
+                                                                                .note(h.getNote())
+                                                                                .updatedBy(h.getUpdatedBy())
+                                                                                .build())
+                                                                .collect(Collectors.toList())
+                                                : new ArrayList<>();
 
                 return OrderResponseDTO.builder()
                                 .id(order.getId())
                                 .orderNumber(order.getOrderNumber())
                                 .orderStatus(order.getOrderStatus())
+                                .userId(customer != null ? customer.getId() : null)
+                                .customerName(customer != null ? customer.getName() : null)
+                                .customerEmail(customer != null ? customer.getEmail() : null)
+                                .customerPhone(customer != null ? customer.getPhone() : null)
                                 .address(addressDTO)
                                 .totalAmount(order.getTotalAmount())
                                 .discountAmount(order.getDiscountAmount())
@@ -875,10 +912,13 @@ public class OrderService {
                                 .paymentMethod(payment != null ? payment.getMethod() : null)
                                 .paymentStatus(payment != null ? payment.getStatus() : null)
                                 .txnId(payment != null ? payment.getTxnId() : null)
+                                .pgTransactionId(payment != null ? payment.getPgTransactionId() : null)
+                                .paymentMode(payment != null ? payment.getPaymentMode() : null)
                                 .paidAt(payment != null ? payment.getPaidAt() : null)
                                 .refundId(payment != null ? payment.getRefundId() : null)
                                 .refundedAt(payment != null ? payment.getRefundedAt() : null)
                                 .placedAt(order.getPlacedAt())
+                                .updatedAt(order.getUpdatedAt())
                                 .deliveryType(order.getDeliveryType())
                                 .trackingId(order.getTrackingId())
                                 .courierPartner(order.getCourierPartner())
@@ -902,6 +942,7 @@ public class OrderService {
                                                                                 .build()
                                                                 : null)
                                 .orderItems(itemDTOs)
+                                .statusHistory(historyDTOs)
                                 .build();
         }
 }

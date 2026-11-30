@@ -13,6 +13,9 @@ public class AddressResponseDTO {
 
     private UUID id;
     private String label;
+    private String recipientName;
+    private String phone;
+    private String landmark;
     private String addressLine;
     private String city;
     private String state;

@@ -197,12 +197,20 @@ public class ReturnService {
 
     private ReturnRequestResponseDTO mapToDTO(ReturnRequest returnReq) {
         ReturnRequestResponseDTO dto = new ReturnRequestResponseDTO();
+        Order order = returnReq.getOrderItem().getOrder();
+        User customer = order != null ? order.getUser() : null;
+        ProductVariant variant = returnReq.getOrderItem().getVariant();
         dto.setId(returnReq.getId());
-        dto.setOrderId(returnReq.getOrderItem().getOrder().getId());
-        dto.setOrderNumber(returnReq.getOrderItem().getOrder().getOrderNumber());
+        dto.setOrderId(order != null ? order.getId() : null);
+        dto.setOrderNumber(order != null ? order.getOrderNumber() : null);
+        dto.setCustomerName(customer != null ? customer.getName() : null);
+        dto.setCustomerEmail(customer != null ? customer.getEmail() : null);
+        dto.setCustomerPhone(customer != null ? customer.getPhone() : null);
         dto.setOrderItemId(returnReq.getOrderItem().getId());
-        dto.setProductName(returnReq.getOrderItem().getVariant().getProduct().getName());
-        dto.setVariantName(returnReq.getOrderItem().getVariant().getVariantName());
+        dto.setSku(variant != null ? variant.getSku() : null);
+        dto.setProductName(variant != null && variant.getProduct() != null ? variant.getProduct().getName() : null);
+        dto.setVariantName(variant != null ? variant.getVariantName() : null);
+        dto.setQty(returnReq.getOrderItem().getQty());
         dto.setReason(returnReq.getReason());
         dto.setStatus(returnReq.getStatus());
         dto.setRefundAmount(returnReq.getRefundAmount());

@@ -15,6 +15,7 @@ import java.util.UUID;
 public class OrderItemResponseDTO {
     private UUID id;
     private UUID variantId;
+    private String sku;
     private String variantName;
     private String productName;
     private String primaryImageUrl;

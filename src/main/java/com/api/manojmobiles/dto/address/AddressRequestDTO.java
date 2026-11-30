@@ -17,6 +17,14 @@ public class AddressRequestDTO {
     @NotBlank
     private String label;
 
+    @JsonAlias({"fullName", "name", "contactName"})
+    private String recipientName;
+
+    @JsonAlias({"phoneNumber", "mobile", "contactPhone"})
+    private String phone;
+
+    private String landmark;
+
     @NotBlank
     private String addressLine;
 
