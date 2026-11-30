@@ -39,9 +39,11 @@ public class ShiprocketAuthService {
     }
 
     public boolean isConfigured() {
+        String email = cleanCredential(properties.getEmail());
+        String password = cleanCredential(properties.getPassword());
         return properties.isEnabled()
-                && properties.getEmail() != null && !properties.getEmail().isBlank()
-                && properties.getPassword() != null && !properties.getPassword().isBlank();
+                && email != null && !email.isBlank()
+                && password != null && !password.isBlank();
     }
 
     public String getToken() {
@@ -89,9 +91,12 @@ public class ShiprocketAuthService {
         HttpHeaders headers = new HttpHeaders();
         headers.setContentType(MediaType.APPLICATION_JSON);
 
+        String email = cleanCredential(properties.getEmail());
+        String password = cleanCredential(properties.getPassword());
+
         Map<String, String> body = Map.of(
-                "email", properties.getEmail().trim(),
-                "password", properties.getPassword()
+                "email", email != null ? email : "",
+                "password", password != null ? password : ""
         );
 
         try {
@@ -117,5 +122,16 @@ public class ShiprocketAuthService {
             log.error("Shiprocket login failed: {}", ex.getMessage());
             throw new BadRequestException("Failed to authenticate with Shiprocket: " + ex.getMessage());
         }
+    }
+
+    private static String cleanCredential(String value) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        if ((trimmed.startsWith("'") && trimmed.endsWith("'")) || (trimmed.startsWith("\"") && trimmed.endsWith("\""))) {
+            if (trimmed.length() >= 2) {
+                trimmed = trimmed.substring(1, trimmed.length() - 1).trim();
+            }
+        }
+        return trimmed;
     }
 }

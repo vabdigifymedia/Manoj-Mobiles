@@ -727,6 +727,12 @@ public class OrderService {
                         }
                 }
 
+                if (newStatus == OrderStatus.CANCELLED && shiprocketService != null) {
+                        shiprocketService.cancelOrderIfSynced(order);
+                } else if (newStatus == OrderStatus.CONFIRMED) {
+                        tryAutoDispatchShiprocket(order);
+                }
+
                 return mapToDTO(order, order.getOrderItems(),
                                 paymentRepository.findByOrderId(order.getId()).orElse(null));
         }

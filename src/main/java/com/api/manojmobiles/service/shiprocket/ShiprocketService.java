@@ -493,7 +493,7 @@ public class ShiprocketService {
         String lastName = nameParts.length > 1 ? nameParts[1] : ".";
 
         String rawPhone = user != null && user.getPhone() != null ? user.getPhone().replaceAll("[^0-9]", "") : "";
-        if (rawPhone.length() > 10 && rawPhone.startsWith("91")) {
+        if (rawPhone.length() > 10) {
             rawPhone = rawPhone.substring(rawPhone.length() - 10);
         }
         if (rawPhone.length() != 10) {
@@ -524,8 +524,8 @@ public class ShiprocketService {
         String srPaymentMethod = (payment != null && payment.getMethod() == PaymentMethod.COD) ? "COD" : "Prepaid";
 
         String pickupLocation = (req.getPickupLocation() != null && !req.getPickupLocation().isBlank())
-                ? req.getPickupLocation().trim()
-                : properties.getPickupLocation();
+                ? cleanText(req.getPickupLocation())
+                : cleanText(properties.getPickupLocation());
 
         Map<String, Object> payload = new LinkedHashMap<>();
         payload.put("order_id", order.getOrderNumber());
@@ -624,7 +624,16 @@ public class ShiprocketService {
             String url = properties.getBaseUrl() + "/courier/generate/label";
             Map<String, Object> payload = Map.of("shipment_id", List.of(shipmentId));
             Map<String, Object> resp = exchangeWithAuth(url, HttpMethod.POST, payload);
-            return asString(resp.get("label_url"));
+            String labelUrl = asString(resp.get("label_url"));
+            if (labelUrl == null || labelUrl.isBlank()) {
+                Map<String, Object> innerResp = asMap(resp.get("response"));
+                labelUrl = asString(innerResp.get("label_url"));
+            }
+            if (labelUrl == null || labelUrl.isBlank()) {
+                Map<String, Object> data = asMap(resp.get("data"));
+                labelUrl = asString(data.get("label_url"));
+            }
+            return labelUrl;
         } catch (Exception ex) {
             log.warn("Shiprocket label generation failed for shipment {}: {}", shipmentId, ex.getMessage());
             return null;
@@ -667,8 +676,19 @@ public class ShiprocketService {
             if (raw != null && !raw.isBlank()) {
                 Map<String, Object> errMap = objectMapper.readValue(raw, Map.class);
                 Object msg = errMap.get("message");
-                if (msg != null && !msg.toString().isBlank()) {
-                    return "Shiprocket error: " + msg;
+                Object errors = errMap.get("errors");
+                String errorDetail = null;
+                if (errors != null) {
+                    errorDetail = (msg != null ? msg + " - " : "") + errors;
+                } else if (msg != null && !msg.toString().isBlank()) {
+                    errorDetail = msg.toString();
+                }
+                if (errorDetail != null) {
+                    if (errorDetail.toLowerCase().contains("pickup location")) {
+                        errorDetail += " (Tip: Verify pickup address nickname in Shiprocket Settings -> Pickup Addresses matches '"
+                                + cleanText(properties.getPickupLocation()) + "')";
+                    }
+                    return "Shiprocket error: " + errorDetail;
                 }
             }
         } catch (Exception ignored) {
@@ -807,10 +827,10 @@ public class ShiprocketService {
 
     private String resolvePickupPincode(String overridePincode) {
         if (overridePincode != null && !overridePincode.isBlank()) {
-            return overridePincode.trim();
+            return cleanText(overridePincode);
         }
         if (properties.getPickupPincode() != null && !properties.getPickupPincode().isBlank()) {
-            return properties.getPickupPincode().trim();
+            return cleanText(properties.getPickupPincode());
         }
         StoreSetting settings = storeSettingService.getCurrentSettings();
         if (settings != null && settings.getStoreAddress() != null) {
@@ -837,6 +857,14 @@ public class ShiprocketService {
         if (obj instanceof List<?> list) {
             List<Map<String, Object>> out = new ArrayList<>();
             for (Object item : list) {
+                if (item instanceof Map<?, ?> m) {
+                    out.add((Map<String, Object>) m);
+                }
+            }
+            return out;
+        } else if (obj instanceof Map<?, ?> map) {
+            List<Map<String, Object>> out = new ArrayList<>();
+            for (Object item : map.values()) {
                 if (item instanceof Map<?, ?> m) {
                     out.add((Map<String, Object>) m);
                 }
@@ -895,5 +923,16 @@ public class ShiprocketService {
 
     private String safeText(String value, String fallback) {
         return (value != null && !value.isBlank()) ? value : fallback;
+    }
+
+    private String cleanText(String value) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        if ((trimmed.startsWith("'") && trimmed.endsWith("'")) || (trimmed.startsWith("\"") && trimmed.endsWith("\""))) {
+            if (trimmed.length() >= 2) {
+                trimmed = trimmed.substring(1, trimmed.length() - 1).trim();
+            }
+        }
+        return trimmed;
     }
 }

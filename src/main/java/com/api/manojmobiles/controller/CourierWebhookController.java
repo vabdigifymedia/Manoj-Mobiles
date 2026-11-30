@@ -37,10 +37,10 @@ public class CourierWebhookController {
             @RequestHeader(value = "x-api-key", required = false) String apiKeyHeader,
             @RequestBody(required = false) Map<String, Object> payload) {
 
-        String configuredSecret = shiprocketProperties.getWebhookSecret();
+        String configuredSecret = cleanSecret(shiprocketProperties.getWebhookSecret());
         if (configuredSecret != null && !configuredSecret.isBlank()) {
             if (apiKeyHeader == null || !MessageDigest.isEqual(
-                    configuredSecret.trim().getBytes(StandardCharsets.UTF_8),
+                    configuredSecret.getBytes(StandardCharsets.UTF_8),
                     apiKeyHeader.trim().getBytes(StandardCharsets.UTF_8))) {
                 log.warn("Rejected courier webhook due to invalid/missing x-api-key");
                 return ResponseEntity.status(HttpStatus.UNAUTHORIZED)
@@ -55,5 +55,16 @@ public class CourierWebhookController {
         }
 
         return ResponseEntity.ok(ApiResponse.success("Webhook received", null));
+    }
+
+    private static String cleanSecret(String value) {
+        if (value == null) return null;
+        String trimmed = value.trim();
+        if ((trimmed.startsWith("'") && trimmed.endsWith("'")) || (trimmed.startsWith("\"") && trimmed.endsWith("\""))) {
+            if (trimmed.length() >= 2) {
+                trimmed = trimmed.substring(1, trimmed.length() - 1).trim();
+            }
+        }
+        return trimmed;
     }
 }
