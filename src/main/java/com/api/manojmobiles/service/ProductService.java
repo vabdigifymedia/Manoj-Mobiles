@@ -585,7 +585,7 @@ public class ProductService {
                 .gstPercent(v.getGstPercent())
                 .stockQty(v.getStockQty())
                 .stockStatus(v.getStockStatus())
-                .codAvailable(v.getCodAvailable())
+                .codAvailable(false)
                 .imageUrls(v.getImages() != null
                         ? v.getImages().stream().map(img -> img.getUrl()).collect(Collectors.toList())
                         : Collections.emptyList())

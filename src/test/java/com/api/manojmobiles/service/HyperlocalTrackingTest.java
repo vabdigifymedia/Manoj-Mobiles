@@ -237,8 +237,9 @@ class HyperlocalTrackingTest {
     }
 
     @Test
-    @DisplayName("getDeliveryOptions exposes both HYPERLOCAL and STANDARD with free-above threshold")
+    @DisplayName("getDeliveryOptions exposes both HYPERLOCAL and STANDARD with free-above threshold when enabled")
     void getDeliveryOptions_returnsBothModes() {
+        org.springframework.test.util.ReflectionTestUtils.setField(deliveryService, "hyperlocalFeatureEnabled", true);
         City noida = City.builder().id(UUID.randomUUID()).name("Noida").state("UP").isActive(true).build();
         ServiceablePincode pin = ServiceablePincode.builder()
                 .pincode("201301")
@@ -257,5 +258,29 @@ class HyperlocalTrackingTest {
         assertEquals(DeliveryType.HYPERLOCAL, options.getRecommendedType());
         assertEquals(2, options.getOptions().size());
         assertEquals(BigDecimal.ZERO, options.getOptions().get(0).getDeliveryCharge()); // free above 999
+        assertFalse(options.getOptions().get(0).isCodAvailable());
+        assertFalse(options.getOptions().get(1).isCodAvailable());
+    }
+
+    @Test
+    @DisplayName("getDeliveryOptions keeps HYPERLOCAL inactive and recommends STANDARD by default")
+    void getDeliveryOptions_whenHyperlocalInactive_recommendsStandardAndDisablesCod() {
+        City noida = City.builder().id(UUID.randomUUID()).name("Noida").state("UP").isActive(true).build();
+        ServiceablePincode pin = ServiceablePincode.builder()
+                .pincode("201301")
+                .city(noida)
+                .estimatedDeliveryDays(3)
+                .codAvailable(true)
+                .isActive(true)
+                .build();
+        when(pincodeRepository.findByPincode("201301")).thenReturn(Optional.of(pin));
+
+        DeliveryOptionsResponseDTO options = deliveryService.getDeliveryOptions(
+                "201301", 28.5450, 77.3920, BigDecimal.valueOf(1500));
+
+        assertFalse(options.isHyperlocalAvailable());
+        assertTrue(options.isStandardAvailable());
+        assertEquals(DeliveryType.STANDARD, options.getRecommendedType());
+        assertFalse(options.getOptions().get(1).isCodAvailable());
     }
 }

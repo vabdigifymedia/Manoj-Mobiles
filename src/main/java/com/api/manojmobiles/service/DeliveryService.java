@@ -12,6 +12,7 @@ import com.api.manojmobiles.utils.GeoUtils;
 import com.api.manojmobiles.utils.PolylineCodec;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.data.domain.Page;
 import org.springframework.data.domain.Pageable;
 import org.springframework.messaging.simp.SimpMessagingTemplate;
@@ -45,6 +46,9 @@ public class DeliveryService {
     private static final double DEFAULT_HYPERLOCAL_RADIUS_KM = 15.0;
     private static final BigDecimal DEFAULT_STANDARD_CHARGE = BigDecimal.ZERO;
     private static final int DEFAULT_STANDARD_DAYS = 5;
+
+    @Value("${app.delivery.hyperlocal-enabled:false}")
+    private boolean hyperlocalFeatureEnabled;
 
     private final DeliveryAgentRepository deliveryAgentRepository;
     private final ShipmentRepository shipmentRepository;
@@ -986,7 +990,7 @@ public class DeliveryService {
                 ? pinOpt.get().getEstimatedDeliveryDays()
                 : resolveStandardEstimatedDays(settings);
 
-        boolean codAvailable = !pinOpt.isPresent() || Boolean.TRUE.equals(pinOpt.get().getCodAvailable());
+        boolean codAvailable = false; // COD is disabled; all orders require online payment
 
         DeliveryOptionDTO hyperlocalOption = DeliveryOptionDTO.builder()
                 .type(DeliveryType.HYPERLOCAL)
@@ -1088,6 +1092,9 @@ public class DeliveryService {
     }
 
     private boolean resolveHyperlocalEnabled(StoreSetting settings) {
+        if (!hyperlocalFeatureEnabled) {
+            return false;
+        }
         return settings == null || settings.getHyperlocalEnabled() == null || Boolean.TRUE.equals(settings.getHyperlocalEnabled());
     }
 

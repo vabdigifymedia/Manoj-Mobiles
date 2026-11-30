@@ -154,7 +154,7 @@ public class PincodeService {
                             .cityName(pincode.getCity() != null ? pincode.getCity().getName() : null)
                             .state(pincode.getCity() != null ? pincode.getCity().getState() : null)
                             .estimatedDeliveryDays(isServiceable ? pincode.getEstimatedDeliveryDays() : null)
-                            .codAvailable(isServiceable ? pincode.getCodAvailable() : null)
+                            .codAvailable(isServiceable ? false : null) // COD is disabled
                             .build();
                 })
                 .orElseGet(() -> PincodeCheckResponseDTO.builder()

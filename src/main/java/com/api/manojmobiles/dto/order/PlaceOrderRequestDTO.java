@@ -19,10 +19,10 @@ public class PlaceOrderRequestDTO {
     @NotNull(message = "Address ID is required")
     private UUID addressId;
 
-    @NotNull(message = "Payment method is required")
+    /** Optional payment method (defaults to ONLINE; COD is disabled). */
     private PaymentMethod paymentMethod;
 
-    /** Optional: HYPERLOCAL or STANDARD. When null, backend auto-picks based on pincode serviceability. */
+    /** Optional: ignored when hyperlocal delivery is paused (auto-defaults to STANDARD). */
     private DeliveryType deliveryType;
 
     private String couponCode;

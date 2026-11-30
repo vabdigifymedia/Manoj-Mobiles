@@ -92,7 +92,7 @@ public class PincodeServiceTest {
         assertEquals("Faridabad", response.getCityName());
         assertEquals("Haryana", response.getState());
         assertEquals(2, response.getEstimatedDeliveryDays());
-        assertTrue(response.getCodAvailable());
+        assertFalse(response.getCodAvailable());
     }
 
     @Test

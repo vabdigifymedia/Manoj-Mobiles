@@ -92,6 +92,14 @@ public class OrderService {
                         }
                 }
 
+                // Disallow Cash on Delivery; default omitted method to ONLINE
+                if (request.getPaymentMethod() == PaymentMethod.COD) {
+                        throw new BadRequestException("Cash on Delivery (COD) is not available. Please choose an online payment method.");
+                }
+                PaymentMethod resolvedPaymentMethod = request.getPaymentMethod() != null
+                                ? request.getPaymentMethod()
+                                : PaymentMethod.ONLINE;
+
                 // 2. Validate Address
                 Address address = addressRepository.findById(request.getAddressId())
                                 .orElseThrow(() -> new ResourceNotFoundException("Address not found"));
@@ -99,24 +107,17 @@ public class OrderService {
                         throw new BadRequestException("Address does not belong to user");
                 }
 
-                // 3. Expected Delivery Calculation & Delivery Type (honors explicit customer choice)
+                // 3. Expected Delivery Calculation & Delivery Type
+                // Customer does not need to choose delivery type; all orders default automatically to STANDARD delivery.
                 Optional<ServiceablePincode> localPincode = pincodeRepository.findByPincode(address.getPincode());
                 boolean hyperlocalEligible = deliveryService.isHyperlocalEligible(
                                 address.getPincode(), address.getLat(), address.getLng());
 
                 com.api.manojmobiles.entity.enums.DeliveryType deliveryType;
-                if (request.getDeliveryType() == com.api.manojmobiles.entity.enums.DeliveryType.HYPERLOCAL) {
-                        if (!hyperlocalEligible) {
-                                throw new BadRequestException(
-                                                "Hyperlocal express delivery is not available for this address");
-                        }
+                if (hyperlocalEligible && request.getDeliveryType() == com.api.manojmobiles.entity.enums.DeliveryType.HYPERLOCAL) {
                         deliveryType = com.api.manojmobiles.entity.enums.DeliveryType.HYPERLOCAL;
-                } else if (request.getDeliveryType() == com.api.manojmobiles.entity.enums.DeliveryType.STANDARD) {
-                        deliveryType = com.api.manojmobiles.entity.enums.DeliveryType.STANDARD;
                 } else {
-                        deliveryType = hyperlocalEligible
-                                        ? com.api.manojmobiles.entity.enums.DeliveryType.HYPERLOCAL
-                                        : com.api.manojmobiles.entity.enums.DeliveryType.STANDARD;
+                        deliveryType = com.api.manojmobiles.entity.enums.DeliveryType.STANDARD;
                 }
 
                 StoreSetting storeSettings = storeSettingService.getCurrentSettings();
@@ -247,7 +248,7 @@ public class OrderService {
                 // 7. Create Payment
                 Payment payment = Payment.builder()
                                 .order(order)
-                                .method(request.getPaymentMethod())
+                                .method(resolvedPaymentMethod)
                                 .amount(order.getTotalAmount())
                                 .status(PaymentStatus.PENDING)
                                 .build();
@@ -285,13 +286,8 @@ public class OrderService {
 
                 log.info("Order {} placed for user {}", order.getOrderNumber(), username);
 
-                // 11. Generate Pine Labs Payment Link for non-COD orders
-                String paymentUrl = null;
-                if (request.getPaymentMethod() != PaymentMethod.COD) {
-                        paymentUrl = pineLabsPaymentService.createPaymentOrder(order, payment, request.getReturnUrl());
-                } else {
-                        tryAutoDispatchShiprocket(order);
-                }
+                // 11. Generate Pine Labs Payment Link (all orders are online-paid now)
+                String paymentUrl = pineLabsPaymentService.createPaymentOrder(order, payment, request.getReturnUrl());
 
                 OrderResponseDTO responseDTO = mapToDTO(order, orderItems, payment);
                 responseDTO.setPaymentUrl(paymentUrl);

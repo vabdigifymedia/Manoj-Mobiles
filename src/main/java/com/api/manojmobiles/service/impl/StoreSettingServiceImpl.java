@@ -6,6 +6,7 @@ import com.api.manojmobiles.entity.StoreSetting;
 import com.api.manojmobiles.repository.StoreSettingRepository;
 import com.api.manojmobiles.service.StoreSettingService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -15,6 +16,9 @@ public class StoreSettingServiceImpl implements StoreSettingService {
 
     private final StoreSettingRepository storeSettingRepository;
     private static final String DEFAULT_CONFIG_ID = "DEFAULT_CONFIG";
+
+    @Value("${app.delivery.hyperlocal-enabled:false}")
+    private boolean hyperlocalFeatureEnabled = false;
 
     @Override
     @Transactional(readOnly = true)
@@ -92,7 +96,8 @@ public class StoreSettingServiceImpl implements StoreSettingService {
         dto.setGoogleMapsUrl(s.getGoogleMapsUrl());
         dto.setFreeDeliveryThreshold(s.getFreeDeliveryThreshold());
         dto.setExpressDeliveryText(s.getExpressDeliveryText());
-        dto.setHyperlocalEnabled(s.getHyperlocalEnabled() != null ? s.getHyperlocalEnabled() : true);
+        boolean dbHyperlocal = s.getHyperlocalEnabled() != null ? s.getHyperlocalEnabled() : true;
+        dto.setHyperlocalEnabled(hyperlocalFeatureEnabled && dbHyperlocal);
         dto.setHyperlocalDeliveryCharge(s.getHyperlocalDeliveryCharge() != null ? s.getHyperlocalDeliveryCharge() : java.math.BigDecimal.valueOf(49));
         dto.setHyperlocalEstimatedMins(s.getHyperlocalEstimatedMins() != null ? s.getHyperlocalEstimatedMins() : 45);
         dto.setHyperlocalMaxRadiusKm(s.getHyperlocalMaxRadiusKm() != null ? s.getHyperlocalMaxRadiusKm() : 15.0);

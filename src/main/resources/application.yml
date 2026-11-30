@@ -86,6 +86,9 @@ app:
   cloudinary:
     url: ${CLOUDINARY_URL:}
 
+  delivery:
+    hyperlocal-enabled: ${HYPERLOCAL_ENABLED:false}
+
   payment:
     mock-enabled: ${PAYMENT_MOCK_ENABLED:false}
     pine-labs:

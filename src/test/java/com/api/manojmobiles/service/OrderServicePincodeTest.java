@@ -5,8 +5,10 @@ import com.api.manojmobiles.dto.cart.CartResponseDTO;
 import com.api.manojmobiles.dto.order.OrderResponseDTO;
 import com.api.manojmobiles.dto.order.PlaceOrderRequestDTO;
 import com.api.manojmobiles.entity.*;
+import com.api.manojmobiles.entity.enums.DeliveryType;
 import com.api.manojmobiles.entity.enums.PaymentMethod;
 import com.api.manojmobiles.entity.enums.StockStatus;
+import com.api.manojmobiles.exception.BadRequestException;
 import com.api.manojmobiles.repository.*;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.DisplayName;
@@ -24,6 +26,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.Mockito.when;
 
@@ -111,7 +114,7 @@ public class OrderServicePincodeTest {
 
         placeOrderRequest = PlaceOrderRequestDTO.builder()
                 .addressId(address.getId())
-                .paymentMethod(PaymentMethod.COD)
+                .paymentMethod(PaymentMethod.ONLINE)
                 .build();
     }
 
@@ -121,6 +124,7 @@ public class OrderServicePincodeTest {
         when(userRepository.findByEmail("buyer@example.com")).thenReturn(Optional.of(user));
         when(cartService.getCart("buyer@example.com", null)).thenReturn(cartDTO);
         when(addressRepository.findById(address.getId())).thenReturn(Optional.of(address));
+        when(deliveryService.isHyperlocalEligible("400001", null, null)).thenReturn(false);
 
         // Pincode NOT in local DB
         when(pincodeRepository.findByPincode("400001")).thenReturn(Optional.empty());
@@ -133,10 +137,14 @@ public class OrderServicePincodeTest {
         when(orderRepository.existsByOrderNumber(any())).thenReturn(false);
         when(productVariantRepository.findForUpdateById(variant.getId())).thenReturn(Optional.of(variant));
         when(orderItemRepository.save(any(OrderItem.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(pineLabsPaymentService.createPaymentOrder(any(Order.class), any(Payment.class), any()))
+                .thenReturn("https://pay.pluralpay.in/checkout");
 
         OrderResponseDTO response = orderService.placeOrder("buyer@example.com", placeOrderRequest);
 
         assertNotNull(response);
+        assertEquals(DeliveryType.STANDARD, response.getDeliveryType());
+        assertEquals("https://pay.pluralpay.in/checkout", response.getPaymentUrl());
         assertNotNull(response.getExpectedDeliveryDate());
         // Default delivery is +5 days
         LocalDate expectedDeliveryDate = response.getExpectedDeliveryDate().toLocalDate();
@@ -149,6 +157,7 @@ public class OrderServicePincodeTest {
         when(userRepository.findByEmail("buyer@example.com")).thenReturn(Optional.of(user));
         when(cartService.getCart("buyer@example.com", null)).thenReturn(cartDTO);
         when(addressRepository.findById(address.getId())).thenReturn(Optional.of(address));
+        when(deliveryService.isHyperlocalEligible("400001", null, null)).thenReturn(false);
 
         City mockCity = City.builder()
                 .id(UUID.randomUUID())
@@ -172,12 +181,61 @@ public class OrderServicePincodeTest {
         when(orderRepository.existsByOrderNumber(any())).thenReturn(false);
         when(productVariantRepository.findForUpdateById(variant.getId())).thenReturn(Optional.of(variant));
         when(orderItemRepository.save(any(OrderItem.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(pineLabsPaymentService.createPaymentOrder(any(Order.class), any(Payment.class), any()))
+                .thenReturn("https://pay.pluralpay.in/checkout");
 
         OrderResponseDTO response = orderService.placeOrder("buyer@example.com", placeOrderRequest);
 
         assertNotNull(response);
+        assertEquals(DeliveryType.STANDARD, response.getDeliveryType());
         assertNotNull(response.getExpectedDeliveryDate());
         LocalDate expectedDeliveryDate = response.getExpectedDeliveryDate().toLocalDate();
         assertEquals(LocalDate.now().plusDays(2), expectedDeliveryDate);
+    }
+
+    @Test
+    @DisplayName("Place order rejects Cash on Delivery completely")
+    void placeOrder_codRejected_throwsBadRequest() {
+        when(userRepository.findByEmail("buyer@example.com")).thenReturn(Optional.of(user));
+        when(cartService.getCart("buyer@example.com", null)).thenReturn(cartDTO);
+
+        PlaceOrderRequestDTO codRequest = PlaceOrderRequestDTO.builder()
+                .addressId(address.getId())
+                .paymentMethod(PaymentMethod.COD)
+                .build();
+
+        assertThrows(BadRequestException.class,
+                () -> orderService.placeOrder("buyer@example.com", codRequest));
+    }
+
+    @Test
+    @DisplayName("Place order automatically routes to STANDARD even if client passes HYPERLOCAL while paused")
+    void placeOrder_hyperlocalRequestedWhilePaused_defaultsToStandard() {
+        when(userRepository.findByEmail("buyer@example.com")).thenReturn(Optional.of(user));
+        when(cartService.getCart("buyer@example.com", null)).thenReturn(cartDTO);
+        when(addressRepository.findById(address.getId())).thenReturn(Optional.of(address));
+        when(deliveryService.isHyperlocalEligible("400001", null, null)).thenReturn(false);
+        when(pincodeRepository.findByPincode("400001")).thenReturn(Optional.empty());
+        when(orderRepository.save(any(Order.class))).thenAnswer(invocation -> {
+            Order o = invocation.getArgument(0);
+            if (o.getId() == null) o.setId(UUID.randomUUID());
+            return o;
+        });
+        when(orderRepository.existsByOrderNumber(any())).thenReturn(false);
+        when(productVariantRepository.findForUpdateById(variant.getId())).thenReturn(Optional.of(variant));
+        when(orderItemRepository.save(any(OrderItem.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        when(pineLabsPaymentService.createPaymentOrder(any(Order.class), any(Payment.class), any()))
+                .thenReturn("https://pay.pluralpay.in/checkout");
+
+        PlaceOrderRequestDTO hyperRequest = PlaceOrderRequestDTO.builder()
+                .addressId(address.getId())
+                .deliveryType(DeliveryType.HYPERLOCAL)
+                .build(); // paymentMethod omitted -> defaults to ONLINE
+
+        OrderResponseDTO response = orderService.placeOrder("buyer@example.com", hyperRequest);
+
+        assertNotNull(response);
+        assertEquals(DeliveryType.STANDARD, response.getDeliveryType());
+        assertEquals(PaymentMethod.ONLINE, response.getPaymentMethod());
     }
 }
