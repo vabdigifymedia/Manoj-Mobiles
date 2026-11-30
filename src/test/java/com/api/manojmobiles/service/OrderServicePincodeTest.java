@@ -2,11 +2,14 @@ package com.api.manojmobiles.service;
 
 import com.api.manojmobiles.dto.cart.CartItemResponseDTO;
 import com.api.manojmobiles.dto.cart.CartResponseDTO;
+import com.api.manojmobiles.dto.order.CancelOrderRequestDTO;
 import com.api.manojmobiles.dto.order.OrderResponseDTO;
 import com.api.manojmobiles.dto.order.PlaceOrderRequestDTO;
 import com.api.manojmobiles.entity.*;
 import com.api.manojmobiles.entity.enums.DeliveryType;
+import com.api.manojmobiles.entity.enums.OrderStatus;
 import com.api.manojmobiles.entity.enums.PaymentMethod;
+import com.api.manojmobiles.entity.enums.PaymentStatus;
 import com.api.manojmobiles.entity.enums.StockStatus;
 import com.api.manojmobiles.exception.BadRequestException;
 import com.api.manojmobiles.repository.*;
@@ -28,6 +31,9 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
+import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
 @ExtendWith(MockitoExtension.class)
@@ -237,5 +243,109 @@ public class OrderServicePincodeTest {
         assertNotNull(response);
         assertEquals(DeliveryType.STANDARD, response.getDeliveryType());
         assertEquals(PaymentMethod.ONLINE, response.getPaymentMethod());
+    }
+
+    @Test
+    @DisplayName("User cancel restocks inventory and triggers Pine Labs refund for paid orders")
+    void cancelOrder_paidOrder_restocksAndInitiatesRefund() {
+        UUID orderId = UUID.randomUUID();
+        variant.setStockQty(4);
+        variant.setStockStatus(StockStatus.LIMITED_STOCK);
+
+        OrderItem orderItem = OrderItem.builder()
+                .id(UUID.randomUUID())
+                .variant(variant)
+                .qty(2)
+                .price(BigDecimal.valueOf(15000))
+                .subtotal(BigDecimal.valueOf(30000))
+                .build();
+
+        Order order = Order.builder()
+                .id(orderId)
+                .orderNumber("ORD-20261130-99001")
+                .user(user)
+                .address(address)
+                .orderStatus(OrderStatus.CONFIRMED)
+                .deliveryType(DeliveryType.STANDARD)
+                .totalAmount(BigDecimal.valueOf(30000))
+                .orderItems(List.of(orderItem))
+                .build();
+
+        Payment payment = Payment.builder()
+                .id(UUID.randomUUID())
+                .order(order)
+                .method(PaymentMethod.ONLINE)
+                .amount(BigDecimal.valueOf(30000))
+                .status(PaymentStatus.SUCCESS)
+                .pgTransactionId("v1-paid-123")
+                .build();
+
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(userRepository.findByEmail("buyer@example.com")).thenReturn(Optional.of(user));
+        when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(productVariantRepository.findForUpdateById(variant.getId())).thenReturn(Optional.of(variant));
+        when(paymentRepository.findByOrderId(orderId)).thenReturn(Optional.of(payment));
+
+        CancelOrderRequestDTO cancelReq = new CancelOrderRequestDTO();
+        cancelReq.setReason("Changed mind");
+
+        OrderResponseDTO result = orderService.cancelOrder("buyer@example.com", orderId, cancelReq);
+
+        assertEquals(OrderStatus.CANCELLED, result.getOrderStatus());
+        assertEquals(6, variant.getStockQty());
+        assertEquals(StockStatus.IN_STOCK, variant.getStockStatus());
+        verify(pineLabsPaymentService).initiateRefund(
+                eq(order), eq(payment), isNull(), eq(orderId.toString()), eq("Changed mind"), eq(false));
+        verify(shiprocketService).cancelOrderIfSynced(order);
+    }
+
+    @Test
+    @DisplayName("Admin cancel via updateOrderStatus restocks inventory and triggers Pine Labs refund")
+    void updateOrderStatus_adminCancelPaidOrder_restocksAndInitiatesRefund() {
+        UUID orderId = UUID.randomUUID();
+        variant.setStockQty(0);
+        variant.setStockStatus(StockStatus.OUT_OF_STOCK);
+
+        OrderItem orderItem = OrderItem.builder()
+                .id(UUID.randomUUID())
+                .variant(variant)
+                .qty(1)
+                .price(BigDecimal.valueOf(15000))
+                .subtotal(BigDecimal.valueOf(15000))
+                .build();
+
+        Order order = Order.builder()
+                .id(orderId)
+                .orderNumber("ORD-20261130-99002")
+                .user(user)
+                .address(address)
+                .orderStatus(OrderStatus.CONFIRMED)
+                .deliveryType(DeliveryType.STANDARD)
+                .totalAmount(BigDecimal.valueOf(15000))
+                .orderItems(List.of(orderItem))
+                .build();
+
+        Payment payment = Payment.builder()
+                .id(UUID.randomUUID())
+                .order(order)
+                .method(PaymentMethod.ONLINE)
+                .amount(BigDecimal.valueOf(15000))
+                .status(PaymentStatus.SUCCESS)
+                .pgTransactionId("v1-paid-456")
+                .build();
+
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(productVariantRepository.findForUpdateById(variant.getId())).thenReturn(Optional.of(variant));
+        when(paymentRepository.findByOrderId(orderId)).thenReturn(Optional.of(payment));
+
+        OrderResponseDTO result = orderService.updateOrderStatus(orderId, OrderStatus.CANCELLED, "Out of stock", "admin@manojmobiles.com");
+
+        assertEquals(OrderStatus.CANCELLED, result.getOrderStatus());
+        assertEquals(1, variant.getStockQty());
+        assertEquals(StockStatus.LIMITED_STOCK, variant.getStockStatus());
+        verify(pineLabsPaymentService).initiateRefund(
+                eq(order), eq(payment), isNull(), eq(orderId.toString()), eq("Out of stock"), eq(false));
+        verify(shiprocketService).cancelOrderIfSynced(order);
     }
 }

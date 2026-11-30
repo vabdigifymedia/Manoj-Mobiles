@@ -42,4 +42,5 @@ public interface OrderRepository extends JpaRepository<Order, UUID> {
     java.util.Optional<Order> findByShiprocketOrderId(Long shiprocketOrderId);
     java.util.Optional<Order> findByShiprocketShipmentId(Long shiprocketShipmentId);
     java.util.Optional<Order> findByOrderNumber(String orderNumber);
+    List<Order> findByOrderStatusAndPlacedAtBefore(OrderStatus orderStatus, LocalDateTime cutoff);
 }

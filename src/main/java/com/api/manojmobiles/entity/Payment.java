@@ -47,4 +47,10 @@ public class Payment {
     private String paymentMode; // UPI, CREDIT_CARD, DEBIT_CARD etc.
 
     private LocalDateTime paidAt;
+
+    private String refundId; // Pine Labs refund order_id (v1-...)
+
+    private String refundReference; // Unique merchant_order_reference sent to Pine Labs refund API
+
+    private LocalDateTime refundedAt;
 }

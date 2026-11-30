@@ -7,6 +7,7 @@ import com.api.manojmobiles.dto.delivery.TrackingEventType;
 import com.api.manojmobiles.entity.*;
 import com.api.manojmobiles.entity.enums.*;
 import com.api.manojmobiles.exception.BadRequestException;
+import com.api.manojmobiles.exception.ResourceNotFoundException;
 import com.api.manojmobiles.repository.*;
 import com.api.manojmobiles.service.shiprocket.ShiprocketService;
 import com.api.manojmobiles.service.sms.SmsService;
@@ -152,7 +153,7 @@ public class PineLabsPaymentService {
     }
 
     /**
-     * Fetches the current payment status from Pine Labs and updates our database idempotently.
+     * Fetches the current payment or refund status from Pine Labs and updates our database idempotently.
      * Called by the webhook controller or verify-payment endpoint.
      */
     @Transactional
@@ -160,9 +161,30 @@ public class PineLabsPaymentService {
         if (pgOrderId == null || pgOrderId.isBlank()) {
             return;
         }
-        Payment payment = paymentRepository.findByPgTransactionId(pgOrderId.trim())
+        String trimmedId = pgOrderId.trim();
+        Optional<Payment> byCharge = paymentRepository.findByPgTransactionId(trimmedId);
+        if (byCharge.isPresent()) {
+            Payment payment = byCharge.get();
+            if (payment.getStatus() == PaymentStatus.REFUND_PENDING) {
+                syncRefundEntity(payment);
+            } else {
+                syncPaymentEntity(payment, trimmedId);
+            }
+            return;
+        }
+
+        Payment refundPayment = paymentRepository.findByRefundId(trimmedId)
                 .orElseThrow(() -> new BadRequestException("Payment not found for PG order: " + pgOrderId));
-        syncPaymentEntity(payment, pgOrderId.trim());
+        syncRefundEntity(refundPayment);
+    }
+
+    @Transactional
+    public void syncRefundByParentOrderId(String parentOrderId) {
+        if (parentOrderId == null || parentOrderId.isBlank()) {
+            return;
+        }
+        paymentRepository.findByPgTransactionId(parentOrderId.trim())
+                .ifPresent(this::syncRefundEntity);
     }
 
     @Transactional
@@ -171,9 +193,13 @@ public class PineLabsPaymentService {
             return;
         }
         Order order = orderRepository.findByOrderNumber(orderNumber.trim())
-                .orElseThrow(() -> new BadRequestException("Order not found for reference: " + orderNumber));
+                .orElseThrow(() -> new ResourceNotFoundException("Order not found for reference: " + orderNumber));
         Payment payment = paymentRepository.findByOrderId(order.getId())
                 .orElseThrow(() -> new BadRequestException("Payment not found for order: " + orderNumber));
+        if (payment.getStatus() == PaymentStatus.REFUND_PENDING) {
+            syncRefundEntity(payment);
+            return;
+        }
         if (payment.getPgTransactionId() == null || payment.getPgTransactionId().isBlank()) {
             log.warn("Cannot sync Pine Labs status for {} — pgTransactionId is null", orderNumber);
             return;
@@ -183,16 +209,25 @@ public class PineLabsPaymentService {
 
     @Transactional
     public void syncPaymentStatusForOrder(Order order, Payment payment) {
-        if (payment == null || payment.getPgTransactionId() == null || payment.getPgTransactionId().isBlank()) {
+        if (payment == null) {
+            throw new BadRequestException("No payment record found for this order");
+        }
+        if (payment.getStatus() == PaymentStatus.REFUND_PENDING || payment.getStatus() == PaymentStatus.REFUNDED) {
+            syncRefundEntity(payment);
+            return;
+        }
+        if (payment.getPgTransactionId() == null || payment.getPgTransactionId().isBlank()) {
             throw new BadRequestException("No Pine Labs transaction initiated for this order");
         }
         syncPaymentEntity(payment, payment.getPgTransactionId());
     }
 
     private void syncPaymentEntity(Payment payment, String pgOrderId) {
-        if (payment.getStatus() == PaymentStatus.SUCCESS) {
-            log.info("Payment {} for order {} already marked SUCCESS, skipping duplicate sync",
-                    pgOrderId, payment.getOrder().getOrderNumber());
+        if (payment.getStatus() == PaymentStatus.SUCCESS
+                || payment.getStatus() == PaymentStatus.REFUND_PENDING
+                || payment.getStatus() == PaymentStatus.REFUNDED) {
+            log.info("Payment {} for order {} already in terminal/paid state ({}), skipping duplicate sync",
+                    pgOrderId, payment.getOrder().getOrderNumber(), payment.getStatus());
             return;
         }
 
@@ -218,35 +253,10 @@ public class PineLabsPaymentService {
 
             if ("CHARGED".equalsIgnoreCase(status) || "CAPTURED".equalsIgnoreCase(status)
                     || "PROCESSED".equalsIgnoreCase(status) || "SUCCESS".equalsIgnoreCase(status)) {
-                payment.setStatus(PaymentStatus.SUCCESS);
-                payment.setPaidAt(LocalDateTime.now());
-                payment.setTxnId(pgOrderId);
-                if (paymentMode != null) {
-                    payment.setPaymentMode(paymentMode);
-                }
-                order.setOrderStatus(OrderStatus.CONFIRMED);
-                order.setUpdatedAt(LocalDateTime.now());
-
-                paymentRepository.save(payment);
-                orderRepository.save(order);
-
-                log.info("Payment SUCCESS for order {}", order.getOrderNumber());
-                onPaymentConfirmed(order, payment);
+                markPaymentSuccess(order, payment, pgOrderId, paymentMode);
 
             } else if ("FAILED".equalsIgnoreCase(status) || "CANCELLED".equalsIgnoreCase(status)) {
-                if (order.getOrderStatus() == OrderStatus.PAYMENT_FAILED
-                        || order.getOrderStatus() == OrderStatus.CANCELLED) {
-                    return;
-                }
-                payment.setStatus(PaymentStatus.FAILED);
-                order.setOrderStatus(OrderStatus.PAYMENT_FAILED);
-                order.setUpdatedAt(LocalDateTime.now());
-
-                paymentRepository.save(payment);
-                orderRepository.save(order);
-
-                log.info("Payment FAILED for order {}", order.getOrderNumber());
-                onPaymentFailed(order, payment);
+                markPaymentFailed(order, payment);
 
             } else {
                 log.info("Pine Labs status '{}' - no DB change for order {}", status, order.getOrderNumber());
@@ -254,6 +264,308 @@ public class PineLabsPaymentService {
 
         } catch (Exception e) {
             log.error("Failed to sync Pine Labs status for {}: {}", pgOrderId, e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Initiates a refund via Pine Labs Plural v2 Refunds API (`POST /api/pay/v1/refunds/{order_id}`).
+     * When {@code throwOnError} is false (used inside order cancellation), failures mark REFUND_FAILED so
+     * cancellation and inventory restock still persist and admin can retry later.
+     */
+    public void initiateRefund(
+            Order order,
+            Payment payment,
+            BigDecimal amountOverride,
+            String idempotencySuffix,
+            String reason,
+            boolean throwOnError) {
+        if (payment == null) {
+            return;
+        }
+        if (payment.getStatus() == PaymentStatus.REFUNDED || payment.getStatus() == PaymentStatus.REFUND_PENDING) {
+            log.info("Refund already {} for order {}, skipping duplicate request", payment.getStatus(), order.getOrderNumber());
+            return;
+        }
+        if (payment.getStatus() != PaymentStatus.SUCCESS && payment.getStatus() != PaymentStatus.REFUND_FAILED) {
+            if (throwOnError) {
+                throw new BadRequestException("Refund is only applicable for completed payments (current: " + payment.getStatus() + ")");
+            }
+            return;
+        }
+        if (payment.getPgTransactionId() == null || payment.getPgTransactionId().isBlank()) {
+            String msg = "Pine Labs order ID is missing for order " + order.getOrderNumber();
+            payment.setStatus(PaymentStatus.REFUND_FAILED);
+            paymentRepository.save(payment);
+            if (throwOnError) {
+                throw new BadRequestException(msg);
+            }
+            log.error(msg);
+            return;
+        }
+
+        BigDecimal targetAmount = amountOverride != null ? amountOverride : payment.getAmount();
+        long amountInPaisa = targetAmount.multiply(BigDecimal.valueOf(100))
+                .setScale(0, RoundingMode.HALF_UP)
+                .longValue();
+        if (amountInPaisa < 100) {
+            String msg = "Pine Labs does not support refunds less than ₹1.00";
+            if (throwOnError) {
+                throw new BadRequestException(msg);
+            }
+            log.warn("Skipping Pine Labs refund for {}: {}", order.getOrderNumber(), msg);
+            return;
+        }
+
+        String merchantRef;
+        if (payment.getStatus() == PaymentStatus.REFUND_FAILED) {
+            merchantRef = "REF-" + UUID.randomUUID();
+        } else if (idempotencySuffix != null && !idempotencySuffix.isBlank()) {
+            String candidate = "REF-" + idempotencySuffix.trim();
+            merchantRef = candidate.length() > 50 ? candidate.substring(0, 50) : candidate;
+        } else {
+            merchantRef = "REF-" + (order.getId() != null ? order.getId() : UUID.randomUUID());
+        }
+
+        try {
+            Map<String, Object> body = new LinkedHashMap<>();
+            body.put("merchant_order_reference", merchantRef);
+            body.put("order_amount", Map.of("value", amountInPaisa, "currency", "INR"));
+            body.put("destination", "SOURCE");
+
+            Map<String, String> metadata = new LinkedHashMap<>();
+            if (order.getOrderNumber() != null) {
+                metadata.put("orderNumber", order.getOrderNumber());
+            }
+            if (reason != null && !reason.isBlank()) {
+                String cleanReason = reason.trim();
+                metadata.put("reason", cleanReason.length() > 250 ? cleanReason.substring(0, 250) : cleanReason);
+            }
+            if (!metadata.isEmpty()) {
+                body.put("merchant_metadata", metadata);
+            }
+
+            ResponseEntity<Map<String, Object>> response = exchangeWithAuth(
+                    pineLabsConfig.getBaseUrl() + "/api/pay/v1/refunds/" + payment.getPgTransactionId().trim(),
+                    HttpMethod.POST,
+                    body
+            );
+
+            Map<String, Object> responseBody = response.getBody();
+            if (responseBody == null) {
+                throw new BadRequestException("Empty response from Pine Labs refund API");
+            }
+
+            Map<String, Object> data = unwrapData(responseBody);
+            String refundOrderId = extractString(data, responseBody, "order_id");
+            String status = Optional.ofNullable(extractString(data, responseBody, "status")).orElse("PENDING");
+
+            if (refundOrderId != null && !refundOrderId.isBlank()) {
+                payment.setRefundId(refundOrderId);
+            }
+            payment.setRefundReference(merchantRef);
+
+            if ("PROCESSED".equalsIgnoreCase(status) || "CHARGED".equalsIgnoreCase(status) || "SUCCESS".equalsIgnoreCase(status)) {
+                payment.setStatus(PaymentStatus.REFUNDED);
+                payment.setRefundedAt(LocalDateTime.now());
+                paymentRepository.save(payment);
+                log.info("Pine Labs refund PROCESSED immediately for order {} (refundId={})", order.getOrderNumber(), refundOrderId);
+                onRefundProcessed(order, payment, targetAmount);
+            } else if ("FAILED".equalsIgnoreCase(status)) {
+                payment.setStatus(PaymentStatus.REFUND_FAILED);
+                paymentRepository.save(payment);
+                if (throwOnError) {
+                    throw new BadRequestException("Pine Labs marked refund as FAILED");
+                }
+            } else {
+                payment.setStatus(PaymentStatus.REFUND_PENDING);
+                paymentRepository.save(payment);
+                log.info("Pine Labs refund initiated ({}) for order {} (refundId={})", status, order.getOrderNumber(), refundOrderId);
+            }
+
+        } catch (BadRequestException ex) {
+            if (payment.getStatus() != PaymentStatus.REFUND_FAILED) {
+                payment.setStatus(PaymentStatus.REFUND_FAILED);
+                paymentRepository.save(payment);
+            }
+            if (throwOnError) {
+                throw ex;
+            }
+            log.error("Pine Labs refund error for order {}: {}", order.getOrderNumber(), ex.getMessage());
+        } catch (HttpStatusCodeException ex) {
+            String errBody = ex.getResponseBodyAsString();
+            payment.setStatus(PaymentStatus.REFUND_FAILED);
+            paymentRepository.save(payment);
+            String msg = "Pine Labs refund failed (" + ex.getStatusCode().value() + "): " + errBody;
+            log.error("Pine Labs refund failed for order {}: {}", order.getOrderNumber(), msg);
+            if (throwOnError) {
+                throw new BadRequestException(msg);
+            }
+        } catch (Exception ex) {
+            payment.setStatus(PaymentStatus.REFUND_FAILED);
+            paymentRepository.save(payment);
+            log.error("Unexpected error initiating Pine Labs refund for order {}: {}", order.getOrderNumber(), ex.getMessage(), ex);
+            if (throwOnError) {
+                throw new BadRequestException("Pine Labs refund error: " + ex.getMessage());
+            }
+        }
+    }
+
+    @Transactional
+    public void syncRefundEntity(Payment payment) {
+        if (payment == null || payment.getStatus() == PaymentStatus.REFUNDED) {
+            return;
+        }
+        if (payment.getRefundId() == null || payment.getRefundId().isBlank()) {
+            log.warn("Cannot sync Pine Labs refund — refundId is null for order {}",
+                    payment.getOrder() != null ? payment.getOrder().getOrderNumber() : "unknown");
+            return;
+        }
+
+        try {
+            ResponseEntity<Map<String, Object>> response = exchangeWithAuth(
+                    pineLabsConfig.getBaseUrl() + "/api/pay/v1/orders/" + payment.getRefundId().trim(),
+                    HttpMethod.GET,
+                    null
+            );
+
+            Map<String, Object> responseBody = response.getBody();
+            if (responseBody == null) {
+                return;
+            }
+
+            Map<String, Object> data = unwrapData(responseBody);
+            String status = Optional.ofNullable(extractString(data, responseBody, "status")).orElse("PENDING");
+            Order order = payment.getOrder();
+            log.info("Pine Labs refund status for order {} (refundId={}): {}",
+                    order != null ? order.getOrderNumber() : "unknown", payment.getRefundId(), status);
+
+            if ("PROCESSED".equalsIgnoreCase(status) || "CHARGED".equalsIgnoreCase(status) || "SUCCESS".equalsIgnoreCase(status)) {
+                payment.setStatus(PaymentStatus.REFUNDED);
+                payment.setRefundedAt(LocalDateTime.now());
+                paymentRepository.save(payment);
+                if (order != null) {
+                    onRefundProcessed(order, payment, payment.getAmount());
+                }
+            } else if ("FAILED".equalsIgnoreCase(status) || "CANCELLED".equalsIgnoreCase(status)) {
+                payment.setStatus(PaymentStatus.REFUND_FAILED);
+                paymentRepository.save(payment);
+            }
+        } catch (Exception ex) {
+            log.error("Failed to sync Pine Labs refund status for refundId {}: {}", payment.getRefundId(), ex.getMessage());
+        }
+    }
+
+    @Transactional
+    public void expirePendingOrderIfUnpaid(UUID orderId) {
+        if (orderId == null) {
+            return;
+        }
+        Order order = orderRepository.findById(orderId).orElse(null);
+        if (order == null || order.getOrderStatus() != OrderStatus.PLACED) {
+            return;
+        }
+        Payment payment = paymentRepository.findByOrderId(order.getId()).orElse(null);
+        if (payment == null || payment.getStatus() != PaymentStatus.PENDING) {
+            return;
+        }
+
+        if (payment.getPgTransactionId() != null && !payment.getPgTransactionId().isBlank()) {
+            try {
+                ResponseEntity<Map<String, Object>> response = exchangeWithAuth(
+                        pineLabsConfig.getBaseUrl() + "/api/pay/v1/orders/" + payment.getPgTransactionId().trim(),
+                        HttpMethod.GET,
+                        null
+                );
+                Map<String, Object> responseBody = response.getBody();
+                if (responseBody != null) {
+                    Map<String, Object> data = unwrapData(responseBody);
+                    String status = Optional.ofNullable(extractString(data, responseBody, "status")).orElse("PENDING");
+                    if ("CHARGED".equalsIgnoreCase(status) || "CAPTURED".equalsIgnoreCase(status)
+                            || "PROCESSED".equalsIgnoreCase(status) || "SUCCESS".equalsIgnoreCase(status)) {
+                        markPaymentSuccess(order, payment, payment.getPgTransactionId(), extractPaymentMode(data));
+                        return;
+                    }
+                }
+            } catch (Exception ex) {
+                log.warn("Pine Labs check failed while expiring pending order {}: {}", order.getOrderNumber(), ex.getMessage());
+            }
+        }
+
+        log.info("Expiring stale unpaid order {} (payment still PENDING after timeout)", order.getOrderNumber());
+        markPaymentFailed(order, payment);
+    }
+
+    @Transactional
+    public void syncAllPendingRefunds() {
+        List<Payment> pendingRefunds = paymentRepository.findByStatus(PaymentStatus.REFUND_PENDING);
+        for (Payment payment : pendingRefunds) {
+            syncRefundEntity(payment);
+        }
+    }
+
+    private void markPaymentSuccess(Order order, Payment payment, String pgOrderId, String paymentMode) {
+        payment.setStatus(PaymentStatus.SUCCESS);
+        payment.setPaidAt(LocalDateTime.now());
+        payment.setTxnId(pgOrderId);
+        if (paymentMode != null) {
+            payment.setPaymentMode(paymentMode);
+        }
+        order.setOrderStatus(OrderStatus.CONFIRMED);
+        order.setUpdatedAt(LocalDateTime.now());
+
+        paymentRepository.save(payment);
+        orderRepository.save(order);
+
+        log.info("Payment SUCCESS for order {}", order.getOrderNumber());
+        onPaymentConfirmed(order, payment);
+    }
+
+    private void markPaymentFailed(Order order, Payment payment) {
+        if (order.getOrderStatus() == OrderStatus.PAYMENT_FAILED
+                || order.getOrderStatus() == OrderStatus.CANCELLED) {
+            return;
+        }
+        payment.setStatus(PaymentStatus.FAILED);
+        order.setOrderStatus(OrderStatus.PAYMENT_FAILED);
+        order.setUpdatedAt(LocalDateTime.now());
+
+        paymentRepository.save(payment);
+        orderRepository.save(order);
+
+        log.info("Payment FAILED for order {}", order.getOrderNumber());
+        onPaymentFailed(order, payment);
+    }
+
+    private void onRefundProcessed(Order order, Payment payment, BigDecimal amount) {
+        if (statusHistoryRepository != null) {
+            statusHistoryRepository.save(OrderStatusHistory.builder()
+                    .order(order)
+                    .status(order.getOrderStatus())
+                    .changedAt(LocalDateTime.now())
+                    .note("Refund processed via Pine Labs (Refund ID: " + payment.getRefundId() + ")")
+                    .updatedBy("PINELABS_REFUND")
+                    .build());
+        }
+
+        if (notificationService != null && order.getUser() != null) {
+            notificationService.createNotification(
+                    order.getUser(),
+                    "Refund Processed",
+                    "Refund of ₹" + amount + " for order " + order.getOrderNumber() + " has been processed.",
+                    NotificationType.ORDER_UPDATE
+            );
+        }
+
+        User user = order.getUser();
+        if (user != null && user.getPhone() != null && !user.getPhone().isBlank()) {
+            String amt = amount != null ? amount.toString() : "0";
+            if (smsService != null) {
+                smsService.sendSms(user.getPhone(), SmsTemplate.REFUND_PROCESSED, amt, order.getOrderNumber());
+            }
+            if (whatsAppService != null) {
+                whatsAppService.sendTemplate(user.getPhone(), user.getName(), WhatsAppTemplate.REFUND_PROCESSED,
+                        "₹" + amt, order.getOrderNumber());
+            }
         }
     }
 

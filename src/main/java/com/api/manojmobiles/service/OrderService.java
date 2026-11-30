@@ -259,32 +259,21 @@ public class OrderService {
                                 .order(order)
                                 .status(OrderStatus.PLACED)
                                 .changedAt(LocalDateTime.now())
-                                .note("Order placed successfully")
+                                .note("Order created; awaiting online payment")
                                 .build();
                 statusHistoryRepository.save(history);
 
                 // 9. Clear Cart finally
                 cartService.clearCart(cartDTO.getId());
 
-                // 10. Send Notification
+                // 10. In-app notification (SMS/WhatsApp order confirmation is sent once Pine Labs payment succeeds)
                 notificationService.createNotification(
                                 user,
-                                "Order Placed",
-                                "Your order " + order.getOrderNumber() + " has been placed successfully.",
+                                "Order Initiated",
+                                "Order " + order.getOrderNumber() + " created. Complete online payment to confirm.",
                                 NotificationType.ORDER_UPDATE);
 
-                if (smsService != null && user.getPhone() != null) {
-                        smsService.sendSms(user.getPhone(), SmsTemplate.ORDER_PLACED_CONFIRMATION, 
-                                        order.getOrderNumber(), order.getTotalAmount().toString());
-                }
-
-                // WhatsApp: Order Placed
-                if (whatsAppService != null && user.getPhone() != null) {
-                        whatsAppService.sendOrderPlaced(user.getPhone(), user.getName(),
-                                        order.getOrderNumber(), order.getTotalAmount().toString());
-                }
-
-                log.info("Order {} placed for user {}", order.getOrderNumber(), username);
+                log.info("Order {} placed for user {} (awaiting payment)", order.getOrderNumber(), username);
 
                 // 11. Generate Pine Labs Payment Link (all orders are online-paid now)
                 String paymentUrl = pineLabsPaymentService.createPaymentOrder(order, payment, request.getReturnUrl());
@@ -430,42 +419,17 @@ public class OrderService {
                 order.setUpdatedAt(LocalDateTime.now());
                 order = orderRepository.save(order);
 
-                // Restock inventory
-                for (OrderItem item : order.getOrderItems()) {
-                        ProductVariant variant = productVariantRepository.findForUpdateById(item.getVariant().getId())
-                                        .orElseThrow(() -> new ResourceNotFoundException("Variant not found"));
+                restockOrderItems(order);
 
-                        variant.setStockQty(variant.getStockQty() + item.getQty());
-                        if (variant.getStockQty() > 0 && variant
-                                        .getStockStatus() == com.api.manojmobiles.entity.enums.StockStatus.OUT_OF_STOCK) {
-                                variant.setStockStatus(com.api.manojmobiles.entity.enums.StockStatus.IN_STOCK);
-                        } else if (variant.getStockQty() > 5 && variant
-                                        .getStockStatus() == com.api.manojmobiles.entity.enums.StockStatus.LIMITED_STOCK) {
-                                variant.setStockStatus(com.api.manojmobiles.entity.enums.StockStatus.IN_STOCK);
-                        }
-                        productVariantRepository.save(variant);
-
-                        InventoryLog logEntry = InventoryLog.builder()
-                                        .variant(variant)
-                                        .changeQty(item.getQty())
-                                        .reason(com.api.manojmobiles.entity.enums.InventoryReason.RETURN)
-                                        .build();
-                        inventoryLogRepository.save(logEntry);
-                }
-
-                // Handle Payment refund logic
                 Payment payment = paymentRepository.findByOrderId(orderId).orElse(null);
-                if (payment != null && payment.getMethod() != PaymentMethod.COD
-                                && payment.getStatus() == PaymentStatus.SUCCESS) {
-                        payment.setStatus(PaymentStatus.REFUNDED);
-                        paymentRepository.save(payment);
-                }
+                boolean refundablePayment = processCancellationRefundAndSync(
+                                order, payment, request != null ? request.getReason() : "Cancelled by user");
 
                 OrderStatusHistory history = OrderStatusHistory.builder()
                                 .order(order)
                                 .status(OrderStatus.CANCELLED)
                                 .changedAt(LocalDateTime.now())
-                                .note("Cancelled by user. Reason: " + request.getReason())
+                                .note("Cancelled by user. Reason: " + (request != null ? request.getReason() : ""))
                                 .updatedBy(username)
                                 .build();
                 statusHistoryRepository.save(history);
@@ -480,9 +444,8 @@ public class OrderService {
                                 NotificationType.ORDER_UPDATE);
 
                 if (user.getPhone() != null) {
-                        String refundAmount = (payment != null && payment.getMethod() != PaymentMethod.COD) ? 
-                                              order.getTotalAmount().toString() : "0";
-                        smsService.sendSms(user.getPhone(), SmsTemplate.ORDER_CANCELLED, 
+                        String refundAmount = refundablePayment ? order.getTotalAmount().toString() : "0";
+                        smsService.sendSms(user.getPhone(), SmsTemplate.ORDER_CANCELLED,
                                         order.getOrderNumber(), refundAmount);
 
                         // WhatsApp: Order Cancelled
@@ -490,10 +453,6 @@ public class OrderService {
                                 whatsAppService.sendOrderCancelled(user.getPhone(), user.getName(),
                                                 order.getOrderNumber(), refundAmount);
                         }
-                }
-
-                if (shiprocketService != null) {
-                        shiprocketService.cancelOrderIfSynced(order);
                 }
 
                 return mapToDTO(order, order.getOrderItems(), payment);
@@ -587,7 +546,9 @@ public class OrderService {
                 Payment payment = paymentRepository.findByOrderId(orderId)
                                 .orElseThrow(() -> new ResourceNotFoundException("Payment not found for order"));
 
-                if (payment.getMethod() != PaymentMethod.COD && payment.getStatus() != PaymentStatus.SUCCESS) {
+                if (payment.getMethod() != PaymentMethod.COD
+                                && payment.getStatus() != PaymentStatus.SUCCESS
+                                && payment.getStatus() != PaymentStatus.REFUNDED) {
                         pineLabsPaymentService.syncPaymentStatusForOrder(order, payment);
                 }
 
@@ -616,7 +577,10 @@ public class OrderService {
                 if (payment.getMethod() == PaymentMethod.COD) {
                         throw new BadRequestException("Cannot initiate online payment for COD order");
                 }
-                if (payment.getStatus() == PaymentStatus.SUCCESS) {
+                if (payment.getStatus() == PaymentStatus.SUCCESS
+                                || payment.getStatus() == PaymentStatus.REFUND_PENDING
+                                || payment.getStatus() == PaymentStatus.REFUNDED
+                                || payment.getStatus() == PaymentStatus.REFUND_FAILED) {
                         throw new BadRequestException("Payment is already completed for this order");
                 }
                 if (order.getOrderStatus() == OrderStatus.CANCELLED || order.getOrderStatus() == OrderStatus.PAYMENT_FAILED) {
@@ -679,6 +643,12 @@ public class OrderService {
                 Order order = orderRepository.findById(orderId)
                                 .orElseThrow(() -> new ResourceNotFoundException("Order not found"));
 
+                OrderStatus previousStatus = order.getOrderStatus();
+                if (newStatus == OrderStatus.CANCELLED && previousStatus == OrderStatus.CANCELLED) {
+                        return mapToDTO(order, order.getOrderItems(),
+                                        paymentRepository.findByOrderId(order.getId()).orElse(null));
+                }
+
                 order.setOrderStatus(newStatus);
                 order.setUpdatedAt(LocalDateTime.now());
                 orderRepository.save(order);
@@ -712,25 +682,130 @@ public class OrderService {
                                 "Your order " + order.getOrderNumber() + " is now " + newStatus.name() + ".",
                                 NotificationType.ORDER_UPDATE);
 
-                if (order.getUser().getPhone() != null) {
-                        smsService.sendSms(order.getUser().getPhone(), SmsTemplate.ORDER_STATUS_UPDATE, 
-                                        order.getOrderNumber(), newStatus.name(), "manojmobiles.com", "+919876543210");
+                if (newStatus == OrderStatus.CANCELLED) {
+                        restockOrderItems(order);
+                        Payment payment = paymentRepository.findByOrderId(orderId).orElse(null);
+                        boolean refundablePayment = processCancellationRefundAndSync(
+                                        order, payment, note != null && !note.isBlank() ? note : "Cancelled by admin");
 
-                        // WhatsApp: Generic status update
-                        if (whatsAppService != null) {
-                                whatsAppService.sendStatusUpdate(order.getUser().getPhone(), order.getUser().getName(),
-                                                order.getOrderNumber(), newStatus.name());
+                        if (order.getUser().getPhone() != null) {
+                                String refundAmount = refundablePayment ? order.getTotalAmount().toString() : "0";
+                                smsService.sendSms(order.getUser().getPhone(), SmsTemplate.ORDER_CANCELLED,
+                                                order.getOrderNumber(), refundAmount);
+                                if (whatsAppService != null) {
+                                        whatsAppService.sendOrderCancelled(order.getUser().getPhone(), order.getUser().getName(),
+                                                        order.getOrderNumber(), refundAmount);
+                                }
                         }
-                }
+                } else {
+                        if (order.getUser().getPhone() != null) {
+                                smsService.sendSms(order.getUser().getPhone(), SmsTemplate.ORDER_STATUS_UPDATE,
+                                                order.getOrderNumber(), newStatus.name(), "manojmobiles.com", "+919876543210");
 
-                if (newStatus == OrderStatus.CANCELLED && shiprocketService != null) {
-                        shiprocketService.cancelOrderIfSynced(order);
-                } else if (newStatus == OrderStatus.CONFIRMED) {
-                        tryAutoDispatchShiprocket(order);
+                                // WhatsApp: Generic status update
+                                if (whatsAppService != null) {
+                                        whatsAppService.sendStatusUpdate(order.getUser().getPhone(), order.getUser().getName(),
+                                                        order.getOrderNumber(), newStatus.name());
+                                }
+                        }
+
+                        if (newStatus == OrderStatus.CONFIRMED) {
+                                tryAutoDispatchShiprocket(order);
+                        }
                 }
 
                 return mapToDTO(order, order.getOrderItems(),
                                 paymentRepository.findByOrderId(order.getId()).orElse(null));
+        }
+
+        @Transactional
+        public OrderResponseDTO syncOrderRefund(UUID orderId) {
+                Order order = orderRepository.findById(orderId)
+                                .orElseThrow(() -> new ResourceNotFoundException("Order not found"));
+                Payment payment = paymentRepository.findByOrderId(orderId)
+                                .orElseThrow(() -> new ResourceNotFoundException("Payment not found for order"));
+                if (pineLabsPaymentService != null) {
+                        pineLabsPaymentService.syncRefundEntity(payment);
+                }
+                Payment refreshed = paymentRepository.findByOrderId(orderId).orElse(payment);
+                return mapToDTO(order, order.getOrderItems(), refreshed);
+        }
+
+        @Transactional
+        public OrderResponseDTO retryOrderRefund(UUID orderId, String reason) {
+                Order order = orderRepository.findById(orderId)
+                                .orElseThrow(() -> new ResourceNotFoundException("Order not found"));
+                if (order.getOrderStatus() != OrderStatus.CANCELLED && order.getOrderStatus() != OrderStatus.RETURNED) {
+                        throw new BadRequestException("Refund retry is only allowed for CANCELLED or RETURNED orders");
+                }
+                Payment payment = paymentRepository.findByOrderId(orderId)
+                                .orElseThrow(() -> new ResourceNotFoundException("Payment not found for order"));
+                if (pineLabsPaymentService != null) {
+                        pineLabsPaymentService.initiateRefund(
+                                        order,
+                                        payment,
+                                        null,
+                                        null,
+                                        reason != null && !reason.isBlank() ? reason : "Admin refund retry",
+                                        true);
+                }
+                Payment refreshed = paymentRepository.findByOrderId(orderId).orElse(payment);
+                return mapToDTO(order, order.getOrderItems(), refreshed);
+        }
+
+        private void restockOrderItems(Order order) {
+                if (order.getOrderItems() == null) {
+                        return;
+                }
+                for (OrderItem item : order.getOrderItems()) {
+                        ProductVariant variant = productVariantRepository.findForUpdateById(item.getVariant().getId())
+                                        .orElseThrow(() -> new ResourceNotFoundException("Variant not found"));
+
+                        variant.setStockQty(variant.getStockQty() + item.getQty());
+                        if (variant.getStockQty() > 5) {
+                                variant.setStockStatus(com.api.manojmobiles.entity.enums.StockStatus.IN_STOCK);
+                        } else if (variant.getStockQty() > 0 && variant
+                                        .getStockStatus() == com.api.manojmobiles.entity.enums.StockStatus.OUT_OF_STOCK) {
+                                variant.setStockStatus(com.api.manojmobiles.entity.enums.StockStatus.LIMITED_STOCK);
+                        }
+                        productVariantRepository.save(variant);
+
+                        InventoryLog logEntry = InventoryLog.builder()
+                                        .variant(variant)
+                                        .changeQty(item.getQty())
+                                        .reason(com.api.manojmobiles.entity.enums.InventoryReason.RETURN)
+                                        .build();
+                        inventoryLogRepository.save(logEntry);
+                }
+        }
+
+        private boolean processCancellationRefundAndSync(Order order, Payment payment, String reason) {
+                boolean wasPaid = false;
+                if (payment != null && payment.getMethod() != PaymentMethod.COD) {
+                        if (payment.getStatus() == PaymentStatus.SUCCESS
+                                        || payment.getStatus() == PaymentStatus.REFUND_PENDING
+                                        || payment.getStatus() == PaymentStatus.REFUNDED
+                                        || payment.getStatus() == PaymentStatus.REFUND_FAILED) {
+                                wasPaid = true;
+                                if (pineLabsPaymentService != null) {
+                                        pineLabsPaymentService.initiateRefund(
+                                                        order,
+                                                        payment,
+                                                        null,
+                                                        order.getId() != null ? order.getId().toString() : null,
+                                                        reason,
+                                                        false);
+                                }
+                        } else if (payment.getStatus() == PaymentStatus.PENDING) {
+                                payment.setStatus(PaymentStatus.FAILED);
+                                paymentRepository.save(payment);
+                        }
+                }
+
+                if (shiprocketService != null) {
+                        shiprocketService.cancelOrderIfSynced(order);
+                }
+                return wasPaid;
         }
 
         private void tryAutoDispatchShiprocket(Order order) {
@@ -801,6 +876,8 @@ public class OrderService {
                                 .paymentStatus(payment != null ? payment.getStatus() : null)
                                 .txnId(payment != null ? payment.getTxnId() : null)
                                 .paidAt(payment != null ? payment.getPaidAt() : null)
+                                .refundId(payment != null ? payment.getRefundId() : null)
+                                .refundedAt(payment != null ? payment.getRefundedAt() : null)
                                 .placedAt(order.getPlacedAt())
                                 .deliveryType(order.getDeliveryType())
                                 .trackingId(order.getTrackingId())

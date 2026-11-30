@@ -47,6 +47,8 @@ public class OrderResponseDTO {
     private PaymentStatus paymentStatus;
     private String txnId;
     private LocalDateTime paidAt;
+    private String refundId;
+    private LocalDateTime refundedAt;
     
     private LocalDateTime placedAt;
     private LocalDateTime expectedDeliveryDate;

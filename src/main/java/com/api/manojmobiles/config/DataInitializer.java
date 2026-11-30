@@ -6,8 +6,10 @@ import com.api.manojmobiles.entity.enums.UserStatus;
 import com.api.manojmobiles.repository.UserRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.CommandLineRunner;
+import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
@@ -20,6 +22,9 @@ public class DataInitializer implements CommandLineRunner {
 
     private final UserRepository userRepository;
     private final PasswordEncoder passwordEncoder;
+
+    @Autowired(required = false)
+    private JdbcTemplate jdbcTemplate;
 
     @Value("${app.initial-admin.name:Super Admin}")
     private String adminName;
@@ -35,6 +40,15 @@ public class DataInitializer implements CommandLineRunner {
 
     @Override
     public void run(String... args) throws Exception {
+        // Ensure PostgreSQL enum check constraint allows new PaymentStatus values (REFUND_PENDING, REFUND_FAILED)
+        if (jdbcTemplate != null) {
+            try {
+                jdbcTemplate.execute("ALTER TABLE payment DROP CONSTRAINT IF EXISTS payment_status_check");
+            } catch (Exception ex) {
+                log.debug("Skipping payment_status_check drop: {}", ex.getMessage());
+            }
+        }
+
         if (!userRepository.existsByRole(Role.ADMIN)) {
             log.info("No Admin found in database. Initializing default Super Admin...");
             User admin = User.builder()

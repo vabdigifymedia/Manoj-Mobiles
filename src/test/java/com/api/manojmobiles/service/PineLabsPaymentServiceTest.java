@@ -20,12 +20,15 @@ import org.springframework.http.HttpEntity;
 import org.springframework.http.HttpMethod;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
+import org.springframework.web.client.HttpClientErrorException;
 import org.springframework.web.client.RestTemplate;
 
 import java.math.BigDecimal;
+import java.nio.charset.StandardCharsets;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.*;
 import static org.mockito.ArgumentMatchers.*;
@@ -172,5 +175,109 @@ public class PineLabsPaymentServiceTest {
         ));
         assertEquals(HttpStatus.OK, refResp.getStatusCode());
         verify(mockService).syncPaymentStatusByOrderNumber("ORD-20261128-10001");
+    }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testInitiateRefund_PendingThenWebhookSyncToRefunded() {
+        order.setId(UUID.randomUUID());
+        payment.setPgTransactionId("v1-261130051321-aa-55Kkgs");
+        payment.setAmount(new BigDecimal("1.00"));
+        payment.setStatus(PaymentStatus.SUCCESS);
+
+        when(pineLabsConfig.getAccessToken()).thenReturn("mock-token");
+        when(pineLabsConfig.getBaseUrl()).thenReturn("https://mock-url.com");
+
+        Map<String, Object> refundData = Map.of(
+                "order_id", "v1-261130053734-aa-AOCye9",
+                "parent_order_id", "v1-261130051321-aa-55Kkgs",
+                "type", "REFUND",
+                "status", "PENDING"
+        );
+        ArgumentCaptor<HttpEntity<Map<String, Object>>> entityCaptor = ArgumentCaptor.forClass(HttpEntity.class);
+        when(restTemplate.exchange(
+                eq("https://mock-url.com/api/pay/v1/refunds/v1-261130051321-aa-55Kkgs"),
+                eq(HttpMethod.POST),
+                entityCaptor.capture(),
+                ArgumentMatchers.<org.springframework.core.ParameterizedTypeReference<Map<String, Object>>>any()
+        )).thenReturn(ResponseEntity.ok(Map.of("data", refundData)));
+
+        pineLabsPaymentService.initiateRefund(order, payment, null, order.getId().toString(), "User cancelled", false);
+
+        assertEquals(PaymentStatus.REFUND_PENDING, payment.getStatus());
+        assertEquals("v1-261130053734-aa-AOCye9", payment.getRefundId());
+        Map<String, Object> sentBody = entityCaptor.getValue().getBody();
+        assertNotNull(sentBody);
+        assertEquals("SOURCE", sentBody.get("destination"));
+        assertEquals(100L, ((Number) ((Map<?, ?>) sentBody.get("order_amount")).get("value")).longValue());
+
+        // Now webhook/poll sync arrives for refund order ID returning PROCESSED
+        when(paymentRepository.findByPgTransactionId("v1-261130053734-aa-AOCye9")).thenReturn(Optional.empty());
+        when(paymentRepository.findByRefundId("v1-261130053734-aa-AOCye9")).thenReturn(Optional.of(payment));
+        when(restTemplate.exchange(
+                eq("https://mock-url.com/api/pay/v1/orders/v1-261130053734-aa-AOCye9"),
+                eq(HttpMethod.GET),
+                ArgumentMatchers.<HttpEntity<?>>any(),
+                ArgumentMatchers.<org.springframework.core.ParameterizedTypeReference<Map<String, Object>>>any()
+        )).thenReturn(ResponseEntity.ok(Map.of("data", Map.of(
+                "order_id", "v1-261130053734-aa-AOCye9",
+                "status", "PROCESSED",
+                "type", "REFUND"
+        ))));
+
+        pineLabsPaymentService.syncPaymentStatus("v1-261130053734-aa-AOCye9");
+
+        assertEquals(PaymentStatus.REFUNDED, payment.getStatus());
+        assertNotNull(payment.getRefundedAt());
+    }
+
+    @Test
+    void testInitiateRefund_Api422MarksRefundFailedWithoutBreakingCancel() {
+        order.setId(UUID.randomUUID());
+        payment.setPgTransactionId("v1-261130051321-aa-55Kkgs");
+        payment.setAmount(new BigDecimal("500.00"));
+        payment.setStatus(PaymentStatus.SUCCESS);
+
+        when(pineLabsConfig.getAccessToken()).thenReturn("mock-token");
+        when(pineLabsConfig.getBaseUrl()).thenReturn("https://mock-url.com");
+        when(restTemplate.exchange(
+                eq("https://mock-url.com/api/pay/v1/refunds/v1-261130051321-aa-55Kkgs"),
+                eq(HttpMethod.POST),
+                ArgumentMatchers.<HttpEntity<?>>any(),
+                ArgumentMatchers.<org.springframework.core.ParameterizedTypeReference<Map<String, Object>>>any()
+        )).thenThrow(HttpClientErrorException.create(
+                HttpStatus.UNPROCESSABLE_ENTITY, "Unprocessable", null,
+                "{\"message\":\"Daily sale limit exceeded\"}".getBytes(StandardCharsets.UTF_8),
+                StandardCharsets.UTF_8));
+
+        assertDoesNotThrow(() -> pineLabsPaymentService.initiateRefund(
+                order, payment, null, order.getId().toString(), "Cancelled", false));
+        assertEquals(PaymentStatus.REFUND_FAILED, payment.getStatus());
+        verify(paymentRepository, atLeastOnce()).save(payment);
+    }
+
+    @Test
+    void testExpirePendingOrderIfUnpaid_MarksPaymentFailed() {
+        UUID orderId = UUID.randomUUID();
+        order.setId(orderId);
+        order.setOrderStatus(OrderStatus.PLACED);
+        payment.setPgTransactionId("pine-order-pending");
+        payment.setStatus(PaymentStatus.PENDING);
+
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(paymentRepository.findByOrderId(orderId)).thenReturn(Optional.of(payment));
+        when(pineLabsConfig.getAccessToken()).thenReturn("mock-token");
+        when(pineLabsConfig.getBaseUrl()).thenReturn("https://mock-url.com");
+        when(restTemplate.exchange(
+                eq("https://mock-url.com/api/pay/v1/orders/pine-order-pending"),
+                eq(HttpMethod.GET),
+                ArgumentMatchers.<HttpEntity<?>>any(),
+                ArgumentMatchers.<org.springframework.core.ParameterizedTypeReference<Map<String, Object>>>any()
+        )).thenReturn(ResponseEntity.ok(Map.of("data", Map.of("status", "CREATED"))));
+
+        pineLabsPaymentService.expirePendingOrderIfUnpaid(orderId);
+
+        assertEquals(PaymentStatus.FAILED, payment.getStatus());
+        assertEquals(OrderStatus.PAYMENT_FAILED, order.getOrderStatus());
     }
 }

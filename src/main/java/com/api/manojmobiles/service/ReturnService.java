@@ -31,6 +31,8 @@ public class ReturnService {
     private final ProductVariantRepository productVariantRepository;
     private final InventoryLogRepository inventoryLogRepository;
     private final ShipmentRepository shipmentRepository;
+    private final PaymentRepository paymentRepository;
+    private final PineLabsPaymentService pineLabsPaymentService;
 
     @Transactional
     public ReturnRequestResponseDTO createReturnRequest(String username, CreateReturnRequestDTO request) {
@@ -150,7 +152,7 @@ public class ReturnService {
         returnReq.setStatus(newStatus);
         returnReq.setAdminNote(request.getAdminNote());
         
-        // Restock inventory on REFUNDED
+        // Restock inventory & initiate Pine Labs refund on REFUNDED
         if (newStatus == ReturnStatus.REFUNDED) {
             ProductVariant variant = productVariantRepository.findForUpdateById(returnReq.getOrderItem().getVariant().getId())
                     .orElseThrow(() -> new ResourceNotFoundException("Variant not found"));
@@ -169,6 +171,21 @@ public class ReturnService {
                     .reason(com.api.manojmobiles.entity.enums.InventoryReason.RETURN)
                     .build();
             inventoryLogRepository.save(logEntry);
+
+            Order order = returnReq.getOrderItem().getOrder();
+            if (paymentRepository != null && pineLabsPaymentService != null && order != null) {
+                Payment payment = paymentRepository.findByOrderId(order.getId()).orElse(null);
+                if (payment != null) {
+                    pineLabsPaymentService.initiateRefund(
+                            order,
+                            payment,
+                            returnReq.getRefundAmount(),
+                            returnReq.getId() != null ? returnReq.getId().toString() : null,
+                            "Return refunded: " + returnReq.getReason(),
+                            false
+                    );
+                }
+            }
         }
 
         returnReq = returnRequestRepository.save(returnReq);

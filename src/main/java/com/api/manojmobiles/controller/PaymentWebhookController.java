@@ -41,11 +41,23 @@ public class PaymentWebhookController {
         }
 
         String pgOrderId = extractValue(payload, "order_id", "orderId");
+        String parentOrderId = extractValue(payload, "parent_order_id", "parentOrderId");
         String merchantRef = extractValue(payload, "merchant_order_reference", "merchantOrderReference");
+        String type = extractValue(payload, "type");
 
         try {
             if (pgOrderId != null && !pgOrderId.isBlank()) {
-                pineLabsPaymentService.syncPaymentStatus(pgOrderId);
+                try {
+                    pineLabsPaymentService.syncPaymentStatus(pgOrderId);
+                } catch (Exception ex) {
+                    if ("REFUND".equalsIgnoreCase(type) && parentOrderId != null && !parentOrderId.isBlank()) {
+                        pineLabsPaymentService.syncRefundByParentOrderId(parentOrderId);
+                    } else {
+                        throw ex;
+                    }
+                }
+            } else if ("REFUND".equalsIgnoreCase(type) && parentOrderId != null && !parentOrderId.isBlank()) {
+                pineLabsPaymentService.syncRefundByParentOrderId(parentOrderId);
             } else if (merchantRef != null && !merchantRef.isBlank()) {
                 pineLabsPaymentService.syncPaymentStatusByOrderNumber(merchantRef);
             } else {

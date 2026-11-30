@@ -129,4 +129,20 @@ public class AdminOrderController {
         ShiprocketTrackingResponseDTO tracking = shiprocketService.trackOrder(orderId);
         return ResponseEntity.ok(ApiResponse.success("Courier tracking fetched successfully", tracking));
     }
+
+    @PostMapping("/{orderId}/refund/sync")
+    @Operation(summary = "Sync live Pine Labs refund status for a cancelled/returned order")
+    public ResponseEntity<ApiResponse<OrderResponseDTO>> syncOrderRefund(@PathVariable UUID orderId) {
+        OrderResponseDTO updated = orderService.syncOrderRefund(orderId);
+        return ResponseEntity.ok(ApiResponse.success("Refund status synced successfully", updated));
+    }
+
+    @PostMapping("/{orderId}/refund/retry")
+    @Operation(summary = "Retry a failed Pine Labs refund for a cancelled/returned order")
+    public ResponseEntity<ApiResponse<OrderResponseDTO>> retryOrderRefund(
+            @PathVariable UUID orderId,
+            @RequestParam(required = false) String reason) {
+        OrderResponseDTO updated = orderService.retryOrderRefund(orderId, reason);
+        return ResponseEntity.ok(ApiResponse.success("Refund request submitted to Pine Labs", updated));
+    }
 }
