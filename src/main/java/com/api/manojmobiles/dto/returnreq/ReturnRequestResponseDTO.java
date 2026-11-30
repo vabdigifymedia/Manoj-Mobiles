@@ -26,4 +26,7 @@ public class ReturnRequestResponseDTO {
     private BigDecimal refundAmount;
     private LocalDateTime requestedAt;
     private String adminNote;
+    private Long returnShiprocketOrderId;
+    private Long returnShiprocketShipmentId;
+    private String returnAwbCode;
 }

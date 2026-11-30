@@ -383,6 +383,133 @@ public class ShiprocketService {
         }
     }
 
+    /**
+     * Creates a Shiprocket reverse pickup order (`POST /orders/create/return`) when a return is approved.
+     * Non-blocking: logs a warning and returns false if Shiprocket rejects or lacks warehouse details.
+     */
+    public boolean createReverseReturnOrder(ReturnRequest returnReq) {
+        if (returnReq == null || returnReq.getReturnShiprocketOrderId() != null || !authService.isConfigured()) {
+            return false;
+        }
+        OrderItem item = returnReq.getOrderItem();
+        Order order = item != null ? item.getOrder() : null;
+        if (order == null || order.getDeliveryType() != DeliveryType.STANDARD || order.getAddress() == null) {
+            return false;
+        }
+
+        try {
+            Address addr = order.getAddress();
+            User user = order.getUser();
+            String[] customerName = splitName(addr.getRecipientName() != null && !addr.getRecipientName().isBlank()
+                    ? addr.getRecipientName()
+                    : (user != null ? user.getName() : null), "Customer");
+            String customerPhone = extractPhone10(addr.getPhone() != null && !addr.getPhone().isBlank()
+                    ? addr.getPhone()
+                    : (user != null ? user.getPhone() : null));
+            if (customerPhone == null) {
+                log.warn("Skipping Shiprocket reverse pickup for return {}: missing 10-digit customer phone", returnReq.getId());
+                return false;
+            }
+
+            StoreSetting settings = storeSettingService != null ? storeSettingService.getCurrentSettings() : null;
+            String storeName = safeText(settings != null ? settings.getStoreName() : null, "Manoj Mobiles");
+            String storeAddress = safeText(settings != null ? settings.getStoreAddress() : null, "Manoj Mobiles Store");
+            String storeEmail = safeText(settings != null ? settings.getSupportEmail() : null, "orders@emistore.in");
+            String storePhone = extractPhone10(settings != null ? settings.getSupportPhone() : null);
+            if (storePhone == null) {
+                storePhone = "9876543210";
+            }
+
+            ProductVariant v = item.getVariant();
+            String itemName = (v != null && v.getProduct() != null ? v.getProduct().getName() + " - " : "")
+                    + (v != null ? v.getVariantName() : "Product");
+
+            Map<String, Object> itemMap = new LinkedHashMap<>();
+            itemMap.put("name", itemName.length() > 200 ? itemName.substring(0, 200) : itemName);
+            itemMap.put("sku", v != null && v.getSku() != null ? v.getSku() : "SKU-DEFAULT");
+            itemMap.put("units", item.getQty());
+            itemMap.put("selling_price", item.getPrice());
+
+            String suffix = returnReq.getId() != null
+                    ? "-" + returnReq.getId().toString().substring(0, 6)
+                    : "";
+            String pickupAddrLine = safeText(addr.getAddressLine(), "Address");
+            if (addr.getLandmark() != null && !addr.getLandmark().isBlank()) {
+                pickupAddrLine = pickupAddrLine + ", " + addr.getLandmark().trim();
+            }
+
+            Map<String, Object> payload = new LinkedHashMap<>();
+            payload.put("order_id", "RET-" + order.getOrderNumber() + suffix);
+            payload.put("order_date", LocalDateTime.now().format(ORDER_DATE_FMT));
+            payload.put("pickup_customer_name", customerName[0]);
+            payload.put("pickup_last_name", customerName[1]);
+            payload.put("pickup_address", pickupAddrLine);
+            payload.put("pickup_city", safeText(addr.getCity(), "City"));
+            payload.put("pickup_state", safeText(addr.getState(), "State"));
+            payload.put("pickup_country", "India");
+            payload.put("pickup_pincode", safeText(addr.getPincode(), ""));
+            payload.put("pickup_email", user != null && user.getEmail() != null && !user.getEmail().isBlank()
+                    ? user.getEmail() : "orders@emistore.in");
+            payload.put("pickup_phone", customerPhone);
+
+            payload.put("shipping_customer_name", storeName);
+            payload.put("shipping_last_name", "Store");
+            payload.put("shipping_address", storeAddress);
+            payload.put("shipping_city", "New Delhi");
+            payload.put("shipping_state", "Delhi");
+            payload.put("shipping_country", "India");
+            payload.put("shipping_pincode", resolvePickupPincode(null));
+            payload.put("shipping_email", storeEmail);
+            payload.put("shipping_phone", storePhone);
+
+            payload.put("order_items", List.of(itemMap));
+            payload.put("payment_method", "Prepaid");
+            payload.put("sub_total", returnReq.getRefundAmount() != null ? returnReq.getRefundAmount() : item.getSubtotal());
+            payload.put("length", properties.getDefaultLengthCm());
+            payload.put("breadth", properties.getDefaultBreadthCm());
+            payload.put("height", properties.getDefaultHeightCm());
+            payload.put("weight", properties.getDefaultWeightKg());
+
+            String url = properties.getBaseUrl() + "/orders/create/return";
+            Map<String, Object> resp = exchangeWithAuth(url, HttpMethod.POST, payload);
+
+            Long srOrderId = asLong(resp.get("order_id"));
+            Long srShipmentId = asLong(resp.get("shipment_id"));
+            String awb = asString(resp.get("awb_code"));
+
+            if (srOrderId != null) {
+                returnReq.setReturnShiprocketOrderId(srOrderId);
+            }
+            if (srShipmentId != null) {
+                returnReq.setReturnShiprocketShipmentId(srShipmentId);
+            }
+            if (awb != null && !awb.isBlank()) {
+                returnReq.setReturnAwbCode(awb.trim());
+            }
+            log.info("Created Shiprocket reverse return order {} (shipment {}) for return {}",
+                    srOrderId, srShipmentId, returnReq.getId());
+            return srOrderId != null;
+        } catch (Exception ex) {
+            log.warn("Could not create Shiprocket reverse pickup for return {}: {}", returnReq.getId(), ex.getMessage());
+            return false;
+        }
+    }
+
+    private String[] splitName(String rawName, String fallback) {
+        String full = safeText(rawName, fallback).trim();
+        String[] parts = full.split("\\s+", 2);
+        return new String[]{parts[0], parts.length > 1 ? parts[1] : "."};
+    }
+
+    private String extractPhone10(String phone) {
+        if (phone == null) return null;
+        String digits = phone.replaceAll("[^0-9]", "");
+        if (digits.length() > 10) {
+            digits = digits.substring(digits.length() - 10);
+        }
+        return digits.length() == 10 ? digits : null;
+    }
+
     // ─── Webhook Processing ──────────────────────────────────────────
 
     @Transactional

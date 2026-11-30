@@ -8,7 +8,13 @@ import com.api.manojmobiles.entity.enums.OrderStatus;
 import com.api.manojmobiles.entity.enums.ReturnStatus;
 import com.api.manojmobiles.exception.BadRequestException;
 import com.api.manojmobiles.exception.ResourceNotFoundException;
+import com.api.manojmobiles.entity.enums.NotificationType;
 import com.api.manojmobiles.repository.*;
+import com.api.manojmobiles.service.shiprocket.ShiprocketService;
+import com.api.manojmobiles.service.sms.SmsService;
+import com.api.manojmobiles.service.sms.SmsTemplate;
+import com.api.manojmobiles.service.whatsapp.WhatsAppService;
+import com.api.manojmobiles.service.whatsapp.WhatsAppTemplate;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.data.domain.Page;
@@ -18,6 +24,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.UUID;
 
 @Slf4j
@@ -33,6 +40,12 @@ public class ReturnService {
     private final ShipmentRepository shipmentRepository;
     private final PaymentRepository paymentRepository;
     private final PineLabsPaymentService pineLabsPaymentService;
+    private final OrderStatusHistoryRepository orderStatusHistoryRepository;
+    private final NotificationService notificationService;
+    private final SmsService smsService;
+    private final WhatsAppService whatsAppService;
+    private final ShiprocketService shiprocketService;
+    private final StoreSettingService storeSettingService;
 
     @Transactional
     public ReturnRequestResponseDTO createReturnRequest(String username, CreateReturnRequestDTO request) {
@@ -57,16 +70,17 @@ public class ReturnService {
             throw new BadRequestException("This product is not returnable");
         }
 
-        // Return Window Enforcement
-        Shipment shipment = shipmentRepository.findByOrderId(order.getId())
-                .orElseThrow(() -> new BadRequestException("Shipment details not found for this order"));
-
-        if (shipment.getDeliveredAt() == null) {
+        // Return Window Enforcement (supports both Hyperlocal Shipment and Standard Shiprocket orders)
+        LocalDateTime deliveredAt = resolveDeliveredAt(order);
+        if (deliveredAt == null) {
             throw new BadRequestException("Order is marked DELIVERED but delivery timestamp is missing");
         }
 
-        long daysSinceDelivery = ChronoUnit.DAYS.between(shipment.getDeliveredAt(), LocalDateTime.now());
-        if (daysSinceDelivery > product.getReturnPolicyDays()) {
+        int policyDays = (product.getReturnPolicyDays() != null && product.getReturnPolicyDays() > 0)
+                ? product.getReturnPolicyDays()
+                : 7;
+        long daysSinceDelivery = ChronoUnit.DAYS.between(deliveredAt, LocalDateTime.now());
+        if (daysSinceDelivery > policyDays) {
             throw new BadRequestException("Return window has expired");
         }
 
@@ -85,6 +99,8 @@ public class ReturnService {
                 .build();
 
         returnReq = returnRequestRepository.save(returnReq);
+
+        notifyReturnLifecycle(returnReq, ReturnStatus.REQUESTED);
 
         log.info("Return request {} created by user {}", returnReq.getId(), username);
 
@@ -151,7 +167,11 @@ public class ReturnService {
 
         returnReq.setStatus(newStatus);
         returnReq.setAdminNote(request.getAdminNote());
-        
+
+        if (newStatus == ReturnStatus.APPROVED && shiprocketService != null) {
+            shiprocketService.createReverseReturnOrder(returnReq);
+        }
+
         // Restock inventory & initiate Pine Labs refund on REFUNDED
         if (newStatus == ReturnStatus.REFUNDED) {
             ProductVariant variant = productVariantRepository.findForUpdateById(returnReq.getOrderItem().getVariant().getId())
@@ -190,9 +210,108 @@ public class ReturnService {
 
         returnReq = returnRequestRepository.save(returnReq);
 
+        notifyReturnLifecycle(returnReq, newStatus);
+
         log.info("Return request {} status updated to {} by {}", returnReq.getId(), newStatus, updatedBy);
 
         return mapToDTO(returnReq);
+    }
+
+    private LocalDateTime resolveDeliveredAt(Order order) {
+        if (shipmentRepository != null) {
+            Shipment shipment = shipmentRepository.findByOrderId(order.getId()).orElse(null);
+            if (shipment != null && shipment.getDeliveredAt() != null) {
+                return shipment.getDeliveredAt();
+            }
+        }
+        if (orderStatusHistoryRepository != null) {
+            List<OrderStatusHistory> histories = orderStatusHistoryRepository.findByOrderIdOrderByChangedAtAsc(order.getId());
+            for (int i = histories.size() - 1; i >= 0; i--) {
+                OrderStatusHistory h = histories.get(i);
+                if (h.getStatus() == OrderStatus.DELIVERED && h.getChangedAt() != null) {
+                    return h.getChangedAt();
+                }
+            }
+        }
+        return order.getUpdatedAt();
+    }
+
+    private void notifyReturnLifecycle(ReturnRequest returnReq, ReturnStatus status) {
+        OrderItem item = returnReq.getOrderItem();
+        Order order = item != null ? item.getOrder() : null;
+        User user = order != null ? order.getUser() : null;
+        if (order == null || user == null) {
+            return;
+        }
+
+        String returnId = returnReq.getId() != null ? returnReq.getId().toString() : "";
+        String orderNumber = order.getOrderNumber();
+        String phone = user.getPhone();
+        String name = user.getName();
+
+        if (status == ReturnStatus.REQUESTED) {
+            if (notificationService != null) {
+                notificationService.createNotification(user, "Return Requested",
+                        "Your return request for order " + orderNumber + " has been received.",
+                        NotificationType.ORDER_UPDATE);
+            }
+            if (phone != null && !phone.isBlank()) {
+                if (smsService != null) {
+                    smsService.sendSms(phone, SmsTemplate.RETURN_REQUEST_RECEIVED, orderNumber, "24", returnId);
+                }
+                if (whatsAppService != null) {
+                    whatsAppService.sendTemplate(phone, name, WhatsAppTemplate.RETURN_REQUEST_RECEIVED, returnId, orderNumber);
+                }
+            }
+        } else if (status == ReturnStatus.APPROVED) {
+            if (notificationService != null) {
+                notificationService.createNotification(user, "Return Approved",
+                        "Your return request for order " + orderNumber + " has been approved for pickup.",
+                        NotificationType.ORDER_UPDATE);
+            }
+            if (phone != null && !phone.isBlank()) {
+                if (smsService != null) {
+                    smsService.sendSms(phone, SmsTemplate.RETURN_APPROVED, returnId, orderNumber);
+                }
+                if (whatsAppService != null) {
+                    whatsAppService.sendTemplate(phone, name, WhatsAppTemplate.RETURN_APPROVED, returnId, orderNumber);
+                }
+            }
+        } else if (status == ReturnStatus.REJECTED) {
+            String reason = (returnReq.getAdminNote() != null && !returnReq.getAdminNote().isBlank())
+                    ? returnReq.getAdminNote()
+                    : "Not eligible under return policy";
+            String supportPhone = "+919876543210";
+            if (storeSettingService != null) {
+                StoreSetting settings = storeSettingService.getCurrentSettings();
+                if (settings != null && settings.getSupportPhone() != null && !settings.getSupportPhone().isBlank()) {
+                    supportPhone = settings.getSupportPhone();
+                }
+            }
+            if (notificationService != null) {
+                notificationService.createNotification(user, "Return Rejected",
+                        "Your return request for order " + orderNumber + " was rejected. Reason: " + reason,
+                        NotificationType.ORDER_UPDATE);
+            }
+            if (phone != null && !phone.isBlank()) {
+                if (smsService != null) {
+                    smsService.sendSms(phone, SmsTemplate.RETURN_REJECTED, returnId, orderNumber, reason, supportPhone);
+                }
+                if (whatsAppService != null) {
+                    whatsAppService.sendTemplate(phone, name, WhatsAppTemplate.RETURN_REJECTED, returnId, orderNumber, reason);
+                }
+            }
+        } else if (status == ReturnStatus.PICKED) {
+            String amt = returnReq.getRefundAmount() != null ? returnReq.getRefundAmount().toString() : "0";
+            if (notificationService != null) {
+                notificationService.createNotification(user, "Return Picked Up",
+                        "Your returned product for order " + orderNumber + " has been picked up. Refund will follow inspection.",
+                        NotificationType.ORDER_UPDATE);
+            }
+            if (phone != null && !phone.isBlank() && smsService != null) {
+                smsService.sendSms(phone, SmsTemplate.RETURN_PICKED, orderNumber, amt, "2-5");
+            }
+        }
     }
 
     private ReturnRequestResponseDTO mapToDTO(ReturnRequest returnReq) {
@@ -216,6 +335,9 @@ public class ReturnService {
         dto.setRefundAmount(returnReq.getRefundAmount());
         dto.setRequestedAt(returnReq.getRequestedAt());
         dto.setAdminNote(returnReq.getAdminNote());
+        dto.setReturnShiprocketOrderId(returnReq.getReturnShiprocketOrderId());
+        dto.setReturnShiprocketShipmentId(returnReq.getReturnShiprocketShipmentId());
+        dto.setReturnAwbCode(returnReq.getReturnAwbCode());
         return dto;
     }
 }

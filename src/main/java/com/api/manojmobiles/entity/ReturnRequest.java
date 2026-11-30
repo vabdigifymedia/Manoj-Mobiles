@@ -44,6 +44,10 @@ public class ReturnRequest {
     @DecimalMin("0.0")
     private BigDecimal refundAmount;
 
+    private Long returnShiprocketOrderId;
+    private Long returnShiprocketShipmentId;
+    private String returnAwbCode;
+
     @PrePersist
     protected void onCreate() {
         this.requestedAt = LocalDateTime.now();
