@@ -66,6 +66,7 @@ public class OrderServicePincodeTest {
     @Mock private DeliveryAgentRepository deliveryAgentRepository;
     @Mock private ShipmentRepository shipmentRepository;
     @Mock private LiveLocationService liveLocationService;
+    @Mock private BankCardService bankCardService;
     @InjectMocks
     private OrderService orderService;
 

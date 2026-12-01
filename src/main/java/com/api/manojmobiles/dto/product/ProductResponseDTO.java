@@ -1,5 +1,6 @@
 package com.api.manojmobiles.dto.product;
 
+import com.api.manojmobiles.dto.bankcard.ProductCardDiscountResponseDTO;
 import lombok.*;
 
 import java.math.BigDecimal;
@@ -31,4 +32,5 @@ public class ProductResponseDTO {
     private String metaKeywords;
     private List<ProductVariantResponseDTO> variants;
     private List<HighlightResponseDTO> highlights;
+    private List<ProductCardDiscountResponseDTO> cardDiscounts;
 }

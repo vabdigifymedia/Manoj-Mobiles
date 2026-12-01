@@ -27,5 +27,9 @@ public class PlaceOrderRequestDTO {
 
     private String couponCode;
 
+    private UUID bankCardId;
+
+    private String cardBin;
+
     private String returnUrl;
 }

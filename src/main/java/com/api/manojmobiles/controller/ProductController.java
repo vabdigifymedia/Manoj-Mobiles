@@ -241,4 +241,14 @@ public class ProductController {
         productService.deleteVariantImageUrl(variantId, imageUrl);
         return ResponseEntity.ok(ApiResponse.success("Legacy image URL deleted successfully", null));
     }
+
+    @PutMapping("/api/products/{productId}/card-discounts")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<ApiResponse<List<com.api.manojmobiles.dto.bankcard.ProductCardDiscountResponseDTO>>> saveProductCardDiscounts(
+            @PathVariable UUID productId,
+            @Valid @RequestBody com.api.manojmobiles.dto.bankcard.ProductCardDiscountBulkRequestDTO request) {
+        return ResponseEntity.ok(ApiResponse.success(
+                "Product card discounts updated successfully",
+                productService.updateProductCardDiscounts(productId, request.getCardDiscounts())));
+    }
 }

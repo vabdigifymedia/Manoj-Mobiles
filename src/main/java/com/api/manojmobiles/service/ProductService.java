@@ -1,5 +1,7 @@
 package com.api.manojmobiles.service;
 
+import com.api.manojmobiles.dto.bankcard.ProductCardDiscountRequestDTO;
+import com.api.manojmobiles.dto.bankcard.ProductCardDiscountResponseDTO;
 import com.api.manojmobiles.dto.product.ImageResponseDTO;
 import com.api.manojmobiles.dto.product.ProductListResponseDTO;
 import com.api.manojmobiles.dto.product.ProductRequestDTO;
@@ -23,6 +25,9 @@ import com.api.manojmobiles.repository.ProductImageRepository;
 import com.api.manojmobiles.repository.ProductRepository;
 import com.api.manojmobiles.repository.ProductSpecificationRepository;
 import com.api.manojmobiles.repository.ProductVariantRepository;
+import com.api.manojmobiles.entity.ProductCardDiscount;
+import com.api.manojmobiles.entity.ProductHighlight;
+import com.api.manojmobiles.repository.ProductCardDiscountRepository;
 import com.api.manojmobiles.repository.ProductHighlightRepository;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -58,6 +63,8 @@ public class ProductService {
     private final CategoryRepository categoryRepository;
     private final InventoryLogRepository inventoryLogRepository;
     private final ProductHighlightRepository productHighlightRepository;
+    private final ProductCardDiscountRepository productCardDiscountRepository;
+    private final BankCardService bankCardService;
 
 
 
@@ -118,6 +125,9 @@ public class ProductService {
                 .build();
 
         Product saved = productRepository.save(product);
+        if (request.getCardDiscounts() != null) {
+            bankCardService.replaceProductCardDiscounts(saved, request.getCardDiscounts());
+        }
         log.info("Product created: {} (id={})", saved.getName(), saved.getId());
         return mapToResponseDTO(saved);
     }
@@ -200,6 +210,9 @@ public class ProductService {
         }
 
         Product saved = productRepository.save(product);
+        if (request.getCardDiscounts() != null) {
+            bankCardService.replaceProductCardDiscounts(saved, request.getCardDiscounts());
+        }
         log.info("Product updated: {} (id={})", saved.getName(), saved.getId());
         return mapToResponseDTO(saved);
     }
@@ -250,6 +263,7 @@ public class ProductService {
         productRepository.deleteCompareListByProductId(id);
         productRepository.deleteOffersByProductId(id);
         productRepository.deleteRecentlyViewedByProductId(id);
+        productRepository.deleteCardDiscountsByProductId(id);
 
         if (product.getVariants() != null && !product.getVariants().isEmpty()) {
             for (ProductVariant variant : product.getVariants()) {
@@ -550,6 +564,7 @@ public class ProductService {
                 .metaKeywords(product.getMetaKeywords())
                 .variants(mapVariants(product.getVariants()))
                 .highlights(mapHighlights(product.getHighlights()))
+                .cardDiscounts(bankCardService.getActiveProductCardDiscounts(product.getId()))
                 .build();
     }
 
@@ -662,7 +677,17 @@ public class ProductService {
                 .avgRating(product.getAvgRating())
                 .totalReviews(product.getTotalReviews())
                 .highlights(highlights)
+                .bestCardOffer(bankCardService.findBestOfferForProduct(
+                        productCardDiscountRepository.findByProductIdAndIsActiveTrueAndBankCardIsActiveTrueOrderByBankCardDisplayOrderAscBankCardNameAsc(product.getId()),
+                        startingPrice))
                 .build();
+    }
+
+    @Transactional
+    @CacheEvict(value = "products", allEntries = true)
+    public List<ProductCardDiscountResponseDTO> updateProductCardDiscounts(
+            UUID productId, List<ProductCardDiscountRequestDTO> cardDiscounts) {
+        return bankCardService.saveProductCardDiscounts(productId, cardDiscounts);
     }
 
     @Transactional

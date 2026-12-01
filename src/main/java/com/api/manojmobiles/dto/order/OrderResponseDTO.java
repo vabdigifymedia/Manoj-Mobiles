@@ -47,6 +47,10 @@ public class OrderResponseDTO {
     private BigDecimal deliveryCharge;
     private BigDecimal gstAmount;
     private String invoiceNumber;
+    private LocalDateTime invoiceDate;
+    private UUID appliedBankCardId;
+    private String appliedCardName;
+    private String appliedCardImageUrl;
     
     private PaymentMethod paymentMethod;
     private PaymentStatus paymentStatus;

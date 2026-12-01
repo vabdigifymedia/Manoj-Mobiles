@@ -4,12 +4,14 @@ import com.api.manojmobiles.dto.ApiResponse;
 import com.api.manojmobiles.dto.cart.CartResponseDTO;
 import com.api.manojmobiles.dto.delivery.DeliveryOptionsResponseDTO;
 import com.api.manojmobiles.dto.delivery.OrderTrackingSnapshotDTO;
+import com.api.manojmobiles.dto.invoice.InvoiceResponseDTO;
 import com.api.manojmobiles.dto.order.OrderResponseDTO;
 import com.api.manojmobiles.dto.order.PlaceOrderRequestDTO;
 import com.api.manojmobiles.dto.order.LiveLocationResponseDTO;
 import com.api.manojmobiles.dto.shiprocket.ShiprocketTrackingResponseDTO;
 import com.api.manojmobiles.service.CartService;
 import com.api.manojmobiles.service.DeliveryService;
+import com.api.manojmobiles.service.InvoiceService;
 import com.api.manojmobiles.service.LiveLocationService;
 import com.api.manojmobiles.service.OrderService;
 import com.api.manojmobiles.service.shiprocket.ShiprocketService;
@@ -42,6 +44,7 @@ public class OrderController {
     private final DeliveryService deliveryService;
     private final CartService cartService;
     private final ShiprocketService shiprocketService;
+    private final InvoiceService invoiceService;
 
     @PostMapping
     @Operation(summary = "Place a new order")
@@ -158,5 +161,15 @@ public class OrderController {
         orderService.getOrderById(principal.getName(), orderId);
         ShiprocketTrackingResponseDTO tracking = shiprocketService.trackOrder(orderId);
         return ResponseEntity.ok(ApiResponse.success("Courier tracking fetched successfully", tracking));
+    }
+
+    @GetMapping("/{orderId}/invoice")
+    @Operation(summary = "Fetch GST invoice for customer's paid/confirmed order (generates sequentially if missing)")
+    public ResponseEntity<ApiResponse<InvoiceResponseDTO>> getOrderInvoice(
+            Principal principal,
+            @PathVariable UUID orderId) {
+        return ResponseEntity.ok(ApiResponse.success(
+                "Invoice fetched successfully",
+                invoiceService.getInvoiceForCustomer(principal.getName(), orderId)));
     }
 }

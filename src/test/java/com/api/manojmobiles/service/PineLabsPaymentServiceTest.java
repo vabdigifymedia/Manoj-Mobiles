@@ -337,4 +337,58 @@ public class PineLabsPaymentServiceTest {
         assertEquals(PaymentStatus.SUCCESS, payment.getStatus());
         assertEquals(OrderStatus.CONFIRMED, order.getOrderStatus());
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testCreatePaymentOrder_RestrictsToCardWhenBankCardOfferApplied() {
+        order.setAppliedBankCardId(UUID.randomUUID());
+        order.setTotalAmount(new BigDecimal("45000.00"));
+
+        when(pineLabsConfig.getAccessToken()).thenReturn("mock-token");
+        when(pineLabsConfig.getBaseUrl()).thenReturn("https://mock-url.com");
+
+        ArgumentCaptor<HttpEntity<Map<String, Object>>> entityCaptor = ArgumentCaptor.forClass(HttpEntity.class);
+        when(restTemplate.exchange(
+                eq("https://mock-url.com/api/checkout/v1/orders"),
+                eq(HttpMethod.POST),
+                entityCaptor.capture(),
+                ArgumentMatchers.<org.springframework.core.ParameterizedTypeReference<Map<String, Object>>>any()
+        )).thenReturn(ResponseEntity.ok(Map.of(
+                "order_id", "pine-card-1",
+                "redirect_url", "https://checkout.url/card"
+        )));
+
+        pineLabsPaymentService.createPaymentOrder(order, payment, "https://emistore.in/cb");
+
+        Map<String, Object> sentBody = entityCaptor.getValue().getBody();
+        assertNotNull(sentBody);
+        assertEquals(java.util.List.of("CARD"), sentBody.get("allowed_payment_methods"));
+        Map<String, Object> sentAmount = (Map<String, Object>) sentBody.get("order_amount");
+        assertEquals(4500000L, sentAmount.get("value"));
+    }
+
+    @Test
+    void testSyncPaymentStatus_TriggersInvoiceAssignment() {
+        InvoiceService mockInvoiceService = mock(InvoiceService.class);
+        PineLabsPaymentService svcWithInvoice = new PineLabsPaymentService(
+                pineLabsConfig, restTemplate, paymentRepository, orderRepository,
+                null, null, null, null, null, null, null, null, null, mockInvoiceService
+        );
+
+        payment.setPgTransactionId("pine-order-inv");
+        payment.setMerchantOrderReference("ORD-INV-1");
+        when(paymentRepository.findByMerchantOrderReference("ORD-INV-1")).thenReturn(Optional.of(payment));
+        when(pineLabsConfig.getAccessToken()).thenReturn("mock-token");
+        when(pineLabsConfig.getBaseUrl()).thenReturn("https://mock-url.com");
+        when(restTemplate.exchange(
+                eq("https://mock-url.com/api/pay/v1/orders/pine-order-inv"),
+                eq(HttpMethod.GET),
+                ArgumentMatchers.<HttpEntity<?>>any(),
+                ArgumentMatchers.<org.springframework.core.ParameterizedTypeReference<Map<String, Object>>>any()
+        )).thenReturn(ResponseEntity.ok(Map.of("data", Map.of("status", "CHARGED", "order_id", "pine-order-inv"))));
+
+        svcWithInvoice.syncPaymentStatusByOrderNumber("ORD-INV-1");
+
+        verify(mockInvoiceService, times(1)).assignInvoiceIfMissing(order);
+    }
 }

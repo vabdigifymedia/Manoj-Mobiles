@@ -1,5 +1,6 @@
 package com.api.manojmobiles.dto.product;
 
+import com.api.manojmobiles.dto.bankcard.BestCardOfferSummaryDTO;
 import lombok.*;
 
 import java.math.BigDecimal;
@@ -30,4 +31,5 @@ public class ProductListResponseDTO {
     private BigDecimal mrp;
     private Integer discountPercent;
     private List<String> highlights;
+    private BestCardOfferSummaryDTO bestCardOffer;
 }

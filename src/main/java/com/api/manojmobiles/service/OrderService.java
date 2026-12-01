@@ -33,7 +33,9 @@ import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.Random;
 import java.util.UUID;
@@ -69,6 +71,7 @@ public class OrderService {
         private final DeliveryAgentRepository deliveryAgentRepository;
         private final ShipmentRepository shipmentRepository;
         private final LiveLocationService liveLocationService;
+        private final BankCardService bankCardService;
 
         @Value("${app.payment.mock-enabled:false}")
         private boolean mockPaymentEnabled;
@@ -171,6 +174,7 @@ public class OrderService {
                 BigDecimal subTotal = BigDecimal.ZERO;
                 BigDecimal gstTotal = BigDecimal.ZERO;
                 List<OrderItem> orderItems = new ArrayList<>();
+                Map<UUID, BigDecimal> productSubtotals = new LinkedHashMap<>();
 
                 for (CartItemResponseDTO itemDTO : cartDTO.getItems()) {
                         // Pessimistic Lock & Deduct Stock
@@ -179,6 +183,9 @@ public class OrderService {
                         // Calculations
                         BigDecimal itemPrice = variant.getSellingPrice();
                         BigDecimal itemSubTotal = itemPrice.multiply(BigDecimal.valueOf(itemDTO.getQty()));
+                        if (variant.getProduct() != null) {
+                                productSubtotals.merge(variant.getProduct().getId(), itemSubTotal, BigDecimal::add);
+                        }
 
                         BigDecimal gstPercent = variant.getGstPercent() != null
                                         ? new BigDecimal(variant.getGstPercent().toString())
@@ -205,6 +212,15 @@ public class OrderService {
                 if (request.getCouponCode() != null && !request.getCouponCode().trim().isEmpty()) {
                         appliedCoupon = couponService.getCouponEntityByCode(request.getCouponCode().trim());
                         discountAmount = couponService.validateAndCalculateDiscount(appliedCoupon, subTotal, user);
+                }
+
+                if (request.getBankCardId() != null) {
+                        BankCardService.AppliedCardDiscountResult cardResult = bankCardService.applyBankCardDiscount(
+                                        request.getBankCardId(), request.getCardBin(), productSubtotals, subTotal);
+                        order.setAppliedBankCardId(cardResult.bankCardId());
+                        order.setAppliedCardName(cardResult.cardName());
+                        order.setAppliedCardImageUrl(cardResult.cardImageUrl());
+                        discountAmount = discountAmount.add(cardResult.discountAmount()).min(subTotal);
                 }
 
                 BigDecimal deliveryCharge = deliveryService.computeDeliveryCharge(deliveryType, subTotal);
@@ -941,6 +957,10 @@ public class OrderService {
                                 .deliveryCharge(order.getDeliveryCharge())
                                 .gstAmount(order.getGstAmount())
                                 .invoiceNumber(order.getInvoiceNumber())
+                                .invoiceDate(order.getInvoiceDate())
+                                .appliedBankCardId(order.getAppliedBankCardId())
+                                .appliedCardName(order.getAppliedCardName())
+                                .appliedCardImageUrl(order.getAppliedCardImageUrl())
                                 .paymentMethod(payment != null ? payment.getMethod() : null)
                                 .paymentStatus(payment != null ? payment.getStatus() : null)
                                 .txnId(payment != null ? payment.getTxnId() : null)

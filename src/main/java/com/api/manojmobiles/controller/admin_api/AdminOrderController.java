@@ -2,6 +2,7 @@ package com.api.manojmobiles.controller.admin_api;
 
 import com.api.manojmobiles.dto.ApiResponse;
 import com.api.manojmobiles.dto.delivery.OrderTrackingSnapshotDTO;
+import com.api.manojmobiles.dto.invoice.InvoiceResponseDTO;
 import com.api.manojmobiles.dto.order.OrderResponseDTO;
 import com.api.manojmobiles.dto.order.UpdateOrderStatusRequestDTO;
 import com.api.manojmobiles.dto.shiprocket.ShiprocketDispatchRequestDTO;
@@ -9,6 +10,7 @@ import com.api.manojmobiles.dto.shiprocket.ShiprocketDispatchResponseDTO;
 import com.api.manojmobiles.dto.shiprocket.ShiprocketServiceabilityResponseDTO;
 import com.api.manojmobiles.dto.shiprocket.ShiprocketTrackingResponseDTO;
 import com.api.manojmobiles.service.DeliveryService;
+import com.api.manojmobiles.service.InvoiceService;
 import com.api.manojmobiles.service.OrderService;
 import com.api.manojmobiles.service.LiveLocationService;
 import com.api.manojmobiles.service.shiprocket.ShiprocketService;
@@ -39,6 +41,7 @@ public class AdminOrderController {
     private final LiveLocationService liveLocationService;
     private final DeliveryService deliveryService;
     private final ShiprocketService shiprocketService;
+    private final InvoiceService invoiceService;
 
     @GetMapping
     @Operation(summary = "Get all orders with pagination")
@@ -144,5 +147,21 @@ public class AdminOrderController {
             @RequestParam(required = false) String reason) {
         OrderResponseDTO updated = orderService.retryOrderRefund(orderId, reason);
         return ResponseEntity.ok(ApiResponse.success("Refund request submitted to Pine Labs", updated));
+    }
+
+    @PostMapping("/{orderId}/invoice/generate")
+    @Operation(summary = "Generate or return sequential GST invoice for an order")
+    public ResponseEntity<ApiResponse<InvoiceResponseDTO>> generateInvoice(@PathVariable UUID orderId) {
+        return ResponseEntity.ok(ApiResponse.success(
+                "Invoice generated successfully",
+                invoiceService.generateInvoiceForAdmin(orderId)));
+    }
+
+    @GetMapping("/{orderId}/invoice")
+    @Operation(summary = "Fetch GST invoice details for an order (non-mutating if unassigned)")
+    public ResponseEntity<ApiResponse<InvoiceResponseDTO>> getInvoice(@PathVariable UUID orderId) {
+        return ResponseEntity.ok(ApiResponse.success(
+                "Invoice fetched successfully",
+                invoiceService.getInvoiceForAdmin(orderId)));
     }
 }

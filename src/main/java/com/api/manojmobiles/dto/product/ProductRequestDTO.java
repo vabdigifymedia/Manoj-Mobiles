@@ -1,5 +1,7 @@
 package com.api.manojmobiles.dto.product;
 
+import com.api.manojmobiles.dto.bankcard.ProductCardDiscountRequestDTO;
+import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.NotNull;
@@ -8,6 +10,7 @@ import lombok.Getter;
 import lombok.NoArgsConstructor;
 import lombok.Setter;
 
+import java.util.List;
 import java.util.UUID;
 
 @Getter
@@ -42,4 +45,7 @@ public class ProductRequestDTO {
     private String metaDescription;
 
     private String metaKeywords;
+
+    @Valid
+    private List<ProductCardDiscountRequestDTO> cardDiscounts;
 }

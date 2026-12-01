@@ -47,6 +47,7 @@ public class PineLabsPaymentService {
     private final SimpMessagingTemplate messagingTemplate;
     private final ShiprocketService shiprocketService;
     private final ShiprocketProperties shiprocketProperties;
+    private final InvoiceService invoiceService;
 
     @Autowired
     public PineLabsPaymentService(
@@ -62,7 +63,8 @@ public class PineLabsPaymentService {
             WhatsAppService whatsAppService,
             SimpMessagingTemplate messagingTemplate,
             ShiprocketService shiprocketService,
-            ShiprocketProperties shiprocketProperties) {
+            ShiprocketProperties shiprocketProperties,
+            InvoiceService invoiceService) {
         this.pineLabsConfig = pineLabsConfig;
         this.pineLabsRestTemplate = pineLabsRestTemplate;
         this.paymentRepository = paymentRepository;
@@ -76,6 +78,7 @@ public class PineLabsPaymentService {
         this.messagingTemplate = messagingTemplate;
         this.shiprocketService = shiprocketService;
         this.shiprocketProperties = shiprocketProperties;
+        this.invoiceService = invoiceService;
     }
 
     PineLabsPaymentService(
@@ -84,7 +87,7 @@ public class PineLabsPaymentService {
             PaymentRepository paymentRepository,
             OrderRepository orderRepository) {
         this(pineLabsConfig, pineLabsRestTemplate, paymentRepository, orderRepository,
-                null, null, null, null, null, null, null, null, null);
+                null, null, null, null, null, null, null, null, null, null);
     }
 
     /**
@@ -121,6 +124,9 @@ public class PineLabsPaymentService {
             body.put("merchant_order_reference", merchantRef);
             body.put("order_amount", orderAmount);
             body.put("integration_mode", "REDIRECT");
+            if (order.getAppliedBankCardId() != null) {
+                body.put("allowed_payment_methods", List.of("CARD"));
+            }
 
             String effectiveCallback = resolveCallbackUrl(order, returnUrl);
             if (effectiveCallback != null) {
@@ -626,6 +632,10 @@ public class PineLabsPaymentService {
     }
 
     private void onPaymentConfirmed(Order order, Payment payment) {
+        if (invoiceService != null) {
+            invoiceService.assignInvoiceIfMissing(order);
+        }
+
         if (statusHistoryRepository != null) {
             statusHistoryRepository.save(OrderStatusHistory.builder()
                     .order(order)

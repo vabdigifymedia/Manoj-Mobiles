@@ -51,7 +51,16 @@ public class Order {
     @DecimalMin("0.0")
     private BigDecimal gstAmount;
 
+    @Column(unique = true)
     private String invoiceNumber;
+
+    private LocalDateTime invoiceDate;
+
+    private UUID appliedBankCardId;
+
+    private String appliedCardName;
+
+    private String appliedCardImageUrl;
 
     @NotNull
     @Enumerated(EnumType.STRING)

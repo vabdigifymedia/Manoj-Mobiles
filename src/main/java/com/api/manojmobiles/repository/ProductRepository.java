@@ -62,6 +62,10 @@ public interface ProductRepository extends JpaRepository<Product, UUID> {
     void deleteCartItemsByProductId(@Param("productId") UUID productId);
 
     @Modifying
+    @Query(value = "DELETE FROM product_card_discounts WHERE product_id = :productId", nativeQuery = true)
+    void deleteCardDiscountsByProductId(@Param("productId") UUID productId);
+
+    @Modifying
     @Query(value = "DELETE FROM compare_list WHERE variant_id IN (SELECT id FROM product_variants WHERE product_id = :productId)", nativeQuery = true)
     void deleteCompareListByProductId(@Param("productId") UUID productId);
 
