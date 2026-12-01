@@ -4,12 +4,14 @@ import com.api.manojmobiles.dto.bankcard.*;
 import com.api.manojmobiles.entity.BankCard;
 import com.api.manojmobiles.entity.Product;
 import com.api.manojmobiles.entity.ProductCardDiscount;
+import com.api.manojmobiles.entity.ProductVariant;
 import com.api.manojmobiles.entity.enums.CardType;
 import com.api.manojmobiles.entity.enums.DiscountType;
 import com.api.manojmobiles.exception.BadRequestException;
 import com.api.manojmobiles.repository.BankCardRepository;
 import com.api.manojmobiles.repository.ProductCardDiscountRepository;
 import com.api.manojmobiles.repository.ProductRepository;
+import com.api.manojmobiles.repository.ProductVariantRepository;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -38,6 +40,9 @@ class BankCardServiceTest {
 
     @Mock
     private ProductRepository productRepository;
+
+    @Mock
+    private ProductVariantRepository productVariantRepository;
 
     @InjectMocks
     private BankCardService bankCardService;
@@ -174,5 +179,45 @@ class BankCardServiceTest {
         assertThrows(BadRequestException.class, () ->
                 bankCardService.replaceProductCardDiscounts(product1, List.of(dup, dup)));
         verify(productCardDiscountRepository).deleteByProductId(product1Id);
+    }
+
+    @Test
+    void calculateCartOffers_resolvesProductIdFromVariantIdWhenProductIdOmitted() {
+        UUID variantId = UUID.randomUUID();
+        ProductVariant variant = ProductVariant.builder()
+                .id(variantId)
+                .product(product1)
+                .sellingPrice(new BigDecimal("40000.00"))
+                .build();
+
+        ProductCardDiscount p1Rule = ProductCardDiscount.builder()
+                .id(UUID.randomUUID())
+                .product(product1)
+                .bankCard(hdfcCard)
+                .discountType(DiscountType.FLAT)
+                .discountValue(new BigDecimal("2500.00"))
+                .minOrderAmount(new BigDecimal("20000.00"))
+                .isActive(true)
+                .build();
+
+        when(productVariantRepository.findAllById(any())).thenReturn(List.of(variant));
+        when(productCardDiscountRepository.findByProductIdInAndIsActiveTrueAndBankCardIsActiveTrue(any()))
+                .thenReturn(List.of(p1Rule));
+
+        CartOffersRequestDTO req = CartOffersRequestDTO.builder()
+                .items(List.of(
+                        CartOfferItemRequestDTO.builder()
+                                .variantId(variantId)
+                                .qty(1)
+                                .lineTotal(new BigDecimal("40000.00"))
+                                .build()
+                ))
+                .build();
+
+        List<CartOfferResponseDTO> offers = bankCardService.calculateCartOffers(req);
+
+        assertEquals(1, offers.size());
+        assertEquals(new BigDecimal("2500.00"), offers.get(0).getDiscountAmount());
+        assertEquals(new BigDecimal("37500.00"), offers.get(0).getFinalAmount());
     }
 }

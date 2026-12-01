@@ -865,8 +865,19 @@ public class PineLabsPaymentService {
         if (data.get("payment_mode") != null) return data.get("payment_mode").toString();
         Object paymentsObj = data.get("payments");
         if (paymentsObj instanceof List<?> list && !list.isEmpty() && list.get(0) instanceof Map<?, ?> first) {
-            Object method = first.get("payment_method");
-            if (method != null) return method.toString();
+            Object methodObj = first.get("payment_method");
+            String method = methodObj != null ? methodObj.toString() : null;
+
+            Object optionObj = first.get("payment_option");
+            if (optionObj instanceof Map<?, ?> option && option.get("card_data") instanceof Map<?, ?> cardData) {
+                Object cardType = cardData.get("card_type");
+                Object issuer = cardData.get("issuer_name");
+                if (cardType != null) {
+                    String details = issuer != null ? cardType + " - " + issuer : cardType.toString();
+                    return (method != null ? method : "CARD") + " (" + details + ")";
+                }
+            }
+            if (method != null) return method;
         }
         return null;
     }

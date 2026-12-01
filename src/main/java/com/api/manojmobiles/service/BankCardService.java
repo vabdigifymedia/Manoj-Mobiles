@@ -4,12 +4,15 @@ import com.api.manojmobiles.dto.bankcard.*;
 import com.api.manojmobiles.entity.BankCard;
 import com.api.manojmobiles.entity.Product;
 import com.api.manojmobiles.entity.ProductCardDiscount;
+import com.api.manojmobiles.entity.ProductVariant;
+import com.api.manojmobiles.entity.enums.CardType;
 import com.api.manojmobiles.entity.enums.DiscountType;
 import com.api.manojmobiles.exception.BadRequestException;
 import com.api.manojmobiles.exception.ResourceNotFoundException;
 import com.api.manojmobiles.repository.BankCardRepository;
 import com.api.manojmobiles.repository.ProductCardDiscountRepository;
 import com.api.manojmobiles.repository.ProductRepository;
+import com.api.manojmobiles.repository.ProductVariantRepository;
 import lombok.RequiredArgsConstructor;
 import org.springframework.cache.annotation.CacheEvict;
 import org.springframework.stereotype.Service;
@@ -29,6 +32,7 @@ public class BankCardService {
     private final BankCardRepository bankCardRepository;
     private final ProductCardDiscountRepository productCardDiscountRepository;
     private final ProductRepository productRepository;
+    private final ProductVariantRepository productVariantRepository;
 
     // ==================== ADMIN BANK CARD CATALOG ====================
 
@@ -49,8 +53,12 @@ public class BankCardService {
     @Transactional
     @CacheEvict(value = "products", allEntries = true)
     public BankCardResponseDTO createBankCard(BankCardRequestDTO request) {
+        String trimmedName = request.getName().trim();
+        if (bankCardRepository.existsByNameIgnoreCase(trimmedName)) {
+            throw new BadRequestException("A bank card with this name already exists: " + trimmedName);
+        }
         BankCard card = BankCard.builder()
-                .name(request.getName().trim())
+                .name(trimmedName)
                 .bankCode(request.getBankCode().trim().toUpperCase(Locale.ROOT))
                 .cardType(request.getCardType())
                 .imageUrl(trimToNull(request.getImageUrl()))
@@ -67,7 +75,11 @@ public class BankCardService {
     public BankCardResponseDTO updateBankCard(UUID id, BankCardRequestDTO request) {
         BankCard card = bankCardRepository.findById(id)
                 .orElseThrow(() -> new ResourceNotFoundException("Bank card not found with id: " + id));
-        card.setName(request.getName().trim());
+        String trimmedName = request.getName().trim();
+        if (bankCardRepository.existsByNameIgnoreCaseAndIdNot(trimmedName, id)) {
+            throw new BadRequestException("A bank card with this name already exists: " + trimmedName);
+        }
+        card.setName(trimmedName);
         card.setBankCode(request.getBankCode().trim().toUpperCase(Locale.ROOT));
         card.setCardType(request.getCardType());
         card.setImageUrl(trimToNull(request.getImageUrl()));
@@ -166,11 +178,47 @@ public class BankCardService {
             return List.of();
         }
 
+        Set<UUID> variantIds = request.getItems().stream()
+                .map(CartOfferItemRequestDTO::getVariantId)
+                .filter(Objects::nonNull)
+                .collect(Collectors.toSet());
+
+        Map<UUID, ProductVariant> variantsById = variantIds.isEmpty()
+                ? Map.of()
+                : productVariantRepository.findAllById(variantIds).stream()
+                        .collect(Collectors.toMap(ProductVariant::getId, v -> v));
+
         Map<UUID, BigDecimal> productSubtotals = new LinkedHashMap<>();
         BigDecimal cartSubtotal = BigDecimal.ZERO;
         for (CartOfferItemRequestDTO item : request.getItems()) {
-            BigDecimal lineTotal = item.getLineTotal() != null ? item.getLineTotal() : BigDecimal.ZERO;
-            productSubtotals.merge(item.getProductId(), lineTotal, BigDecimal::add);
+            ProductVariant resolvedVariant = null;
+            UUID resolvedProductId = item.getProductId();
+
+            if (item.getVariantId() != null) {
+                resolvedVariant = variantsById.get(item.getVariantId());
+                if (resolvedVariant == null) {
+                    throw new ResourceNotFoundException("Product variant not found: " + item.getVariantId());
+                }
+                if (resolvedVariant.getProduct() != null) {
+                    resolvedProductId = resolvedVariant.getProduct().getId();
+                }
+            }
+
+            if (resolvedProductId == null) {
+                throw new BadRequestException("Each cart item must provide variantId or productId");
+            }
+
+            BigDecimal lineTotal = item.getLineTotal();
+            if (lineTotal == null) {
+                if (resolvedVariant != null && resolvedVariant.getSellingPrice() != null) {
+                    int qty = item.getQty() != null && item.getQty() > 0 ? item.getQty() : 1;
+                    lineTotal = resolvedVariant.getSellingPrice().multiply(BigDecimal.valueOf(qty));
+                } else {
+                    throw new BadRequestException("lineTotal is required when variantId is omitted");
+                }
+            }
+
+            productSubtotals.merge(resolvedProductId, lineTotal, BigDecimal::add);
             cartSubtotal = cartSubtotal.add(lineTotal);
         }
 
@@ -241,6 +289,7 @@ public class BankCardService {
         return new AppliedCardDiscountResult(
                 bankCard.getId(),
                 bankCard.getName(),
+                bankCard.getCardType(),
                 bankCard.getImageUrl(),
                 totalDiscount
         );
@@ -408,6 +457,7 @@ public class BankCardService {
     public record AppliedCardDiscountResult(
             UUID bankCardId,
             String cardName,
+            CardType cardType,
             String cardImageUrl,
             BigDecimal discountAmount
     ) {}

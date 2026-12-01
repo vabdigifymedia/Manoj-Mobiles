@@ -1,6 +1,7 @@
 package com.api.manojmobiles.dto.order;
 
 import com.api.manojmobiles.dto.address.AddressResponseDTO;
+import com.api.manojmobiles.entity.enums.CardType;
 import com.api.manojmobiles.entity.enums.DeliveryType;
 import com.api.manojmobiles.entity.enums.OrderStatus;
 import com.api.manojmobiles.entity.enums.PaymentMethod;
@@ -50,6 +51,7 @@ public class OrderResponseDTO {
     private LocalDateTime invoiceDate;
     private UUID appliedBankCardId;
     private String appliedCardName;
+    private CardType appliedCardType;
     private String appliedCardImageUrl;
     
     private PaymentMethod paymentMethod;

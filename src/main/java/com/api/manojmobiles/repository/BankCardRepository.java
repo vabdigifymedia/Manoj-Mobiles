@@ -11,4 +11,8 @@ public interface BankCardRepository extends JpaRepository<BankCard, UUID> {
     List<BankCard> findAllByOrderByDisplayOrderAscNameAsc();
 
     List<BankCard> findByIsActiveTrueOrderByDisplayOrderAscNameAsc();
+
+    boolean existsByNameIgnoreCase(String name);
+
+    boolean existsByNameIgnoreCaseAndIdNot(String name, UUID id);
 }

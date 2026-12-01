@@ -219,6 +219,7 @@ public class OrderService {
                                         request.getBankCardId(), request.getCardBin(), productSubtotals, subTotal);
                         order.setAppliedBankCardId(cardResult.bankCardId());
                         order.setAppliedCardName(cardResult.cardName());
+                        order.setAppliedCardType(cardResult.cardType());
                         order.setAppliedCardImageUrl(cardResult.cardImageUrl());
                         discountAmount = discountAmount.add(cardResult.discountAmount()).min(subTotal);
                 }
@@ -960,6 +961,7 @@ public class OrderService {
                                 .invoiceDate(order.getInvoiceDate())
                                 .appliedBankCardId(order.getAppliedBankCardId())
                                 .appliedCardName(order.getAppliedCardName())
+                                .appliedCardType(order.getAppliedCardType())
                                 .appliedCardImageUrl(order.getAppliedCardImageUrl())
                                 .paymentMethod(payment != null ? payment.getMethod() : null)
                                 .paymentStatus(payment != null ? payment.getStatus() : null)

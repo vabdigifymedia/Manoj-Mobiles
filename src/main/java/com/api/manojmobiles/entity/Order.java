@@ -60,6 +60,9 @@ public class Order {
 
     private String appliedCardName;
 
+    @Enumerated(EnumType.STRING)
+    private CardType appliedCardType;
+
     private String appliedCardImageUrl;
 
     @NotNull
