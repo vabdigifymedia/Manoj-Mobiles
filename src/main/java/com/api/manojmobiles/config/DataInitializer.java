@@ -40,12 +40,18 @@ public class DataInitializer implements CommandLineRunner {
 
     @Override
     public void run(String... args) throws Exception {
-        // Ensure PostgreSQL enum check constraint allows new PaymentStatus values (REFUND_PENDING, REFUND_FAILED)
+        // Ensure PostgreSQL schema supports OAuth users (nullable phone/password) and new PaymentStatus enum values
         if (jdbcTemplate != null) {
-            try {
-                jdbcTemplate.execute("ALTER TABLE payment DROP CONSTRAINT IF EXISTS payment_status_check");
-            } catch (Exception ex) {
-                log.debug("Skipping payment_status_check drop: {}", ex.getMessage());
+            for (String ddl : new String[]{
+                    "ALTER TABLE payment DROP CONSTRAINT IF EXISTS payment_status_check",
+                    "ALTER TABLE users ALTER COLUMN phone DROP NOT NULL",
+                    "ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL"
+            }) {
+                try {
+                    jdbcTemplate.execute(ddl);
+                } catch (Exception ex) {
+                    log.debug("Skipping startup DDL '{}': {}", ddl, ex.getMessage());
+                }
             }
         }
 

@@ -10,6 +10,10 @@ spring:
           google:
             client-id: ${GOOGLE_OAUTH2_CLIENT_ID}
             client-secret: ${GOOGLE_OAUTH2_CLIENT_SECRET}
+            scope:
+              - openid
+              - profile
+              - email
 
   ai:
     google:
@@ -63,6 +67,11 @@ spring:
           writetimeout: 5000
 
 app:
+  oauth2:
+    default-redirect-uri: ${OAUTH2_DEFAULT_REDIRECT_URI:https://emistore.in/auth/google/callback}
+    default-failure-uri: ${OAUTH2_DEFAULT_FAILURE_URI:https://emistore.in/auth}
+    authorized-redirect-uris: ${OAUTH2_AUTHORIZED_REDIRECT_URIS:https://emistore.in/auth/google/callback,https://www.emistore.in/auth/google/callback,http://localhost:3000/auth/google/callback,http://localhost:5173/auth/google/callback}
+
   jwt:
     secret: ${JWT_SECRET:b91778d8fc8ba7ece3cd0b71d29063d516cf0a1fa2850d084c5e827fafd79ddc}
     expiration-in-ms: ${JWT_EXPIRATION_MS:15552000000}

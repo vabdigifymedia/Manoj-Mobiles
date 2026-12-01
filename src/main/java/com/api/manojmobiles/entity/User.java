@@ -31,12 +31,18 @@ public class User {
     @Column(unique = true)
     private String email;
 
-    @NotBlank
-    @Pattern(regexp = "^[0-9]{10}$")
+    @Pattern(regexp = "^[0-9]{10}$", message = "Phone number must be 10 digits")
     @Column(unique = true)
     private String phone;
 
     private String passwordHash;
+
+    @Builder.Default
+    private Boolean emailVerified = false;
+
+    private String avatarUrl;
+
+    private String authProvider;
 
     @NotNull
     @Enumerated(EnumType.STRING)
