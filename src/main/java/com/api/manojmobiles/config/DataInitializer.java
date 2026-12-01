@@ -14,6 +14,7 @@ import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.stereotype.Component;
 
 import java.time.LocalDateTime;
+import java.util.List;
 
 @Slf4j
 @Component
@@ -40,17 +41,54 @@ public class DataInitializer implements CommandLineRunner {
 
     @Override
     public void run(String... args) throws Exception {
-        // Ensure PostgreSQL schema supports OAuth users (nullable phone/password) and new PaymentStatus enum values
+        // Ensure PostgreSQL schema supports OAuth users (nullable phone/password) and all current enum values
         if (jdbcTemplate != null) {
-            for (String ddl : new String[]{
+            List<String> ddlStatements = List.of(
+                    // Drop any stale Postgres enum CHECK constraints (even if auto-named) before recreating
+                    """
+                    DO $$
+                    DECLARE r RECORD;
+                    BEGIN
+                        FOR r IN
+                            SELECT c.conrelid::regclass::text AS tbl, c.conname
+                            FROM pg_constraint c
+                            WHERE c.contype = 'c'
+                              AND c.conrelid::regclass::text IN (
+                                  'order_status_history', 'orders', 'payment', 'shipment', 'return_request', 'return_requests'
+                              )
+                              AND (
+                                  pg_get_constraintdef(c.oid) ILIKE '%status%IN (%'
+                                  OR pg_get_constraintdef(c.oid) ILIKE '%delivery_type%IN (%'
+                              )
+                        LOOP
+                            EXECUTE format('ALTER TABLE %s DROP CONSTRAINT IF EXISTS %I', r.tbl, r.conname);
+                        END LOOP;
+                    END $$;
+                    """,
+                    "ALTER TABLE order_status_history DROP CONSTRAINT IF EXISTS order_status_history_status_check",
+                    "ALTER TABLE order_status_history ADD CONSTRAINT order_status_history_status_check CHECK (status IN ('PLACED','CONFIRMED','PACKED','SHIPPED','OUT_FOR_DELIVERY','DELIVERED','CANCELLED','RETURNED','PAYMENT_FAILED'))",
+                    "ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_order_status_check",
+                    "ALTER TABLE orders ADD CONSTRAINT orders_order_status_check CHECK (order_status IN ('PLACED','CONFIRMED','PACKED','SHIPPED','OUT_FOR_DELIVERY','DELIVERED','CANCELLED','RETURNED','PAYMENT_FAILED'))",
+                    "ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_delivery_type_check",
+                    "ALTER TABLE orders ADD CONSTRAINT orders_delivery_type_check CHECK (delivery_type IN ('HYPERLOCAL','STANDARD'))",
+                    "ALTER TABLE orders DROP CONSTRAINT IF EXISTS orders_payment_status_check",
+                    "ALTER TABLE orders ADD CONSTRAINT orders_payment_status_check CHECK (payment_status IN ('PENDING','SUCCESS','FAILED','REFUND_PENDING','REFUNDED','REFUND_FAILED'))",
                     "ALTER TABLE payment DROP CONSTRAINT IF EXISTS payment_status_check",
+                    "ALTER TABLE payment ADD CONSTRAINT payment_status_check CHECK (status IN ('PENDING','SUCCESS','FAILED','REFUND_PENDING','REFUNDED','REFUND_FAILED'))",
+                    "ALTER TABLE shipment DROP CONSTRAINT IF EXISTS shipment_current_status_check",
+                    "ALTER TABLE shipment ADD CONSTRAINT shipment_current_status_check CHECK (current_status IN ('PLACED','CONFIRMED','PACKED','SHIPPED','OUT_FOR_DELIVERY','DELIVERED','CANCELLED','RETURNED','PAYMENT_FAILED'))",
+                    "ALTER TABLE return_request DROP CONSTRAINT IF EXISTS return_request_status_check",
+                    "ALTER TABLE return_request ADD CONSTRAINT return_request_status_check CHECK (status IN ('REQUESTED','APPROVED','PICKED','REFUNDED','REJECTED'))",
+                    "ALTER TABLE return_requests DROP CONSTRAINT IF EXISTS return_requests_status_check",
+                    "ALTER TABLE return_requests ADD CONSTRAINT return_requests_status_check CHECK (status IN ('REQUESTED','APPROVED','PICKED','REFUNDED','REJECTED'))",
                     "ALTER TABLE users ALTER COLUMN phone DROP NOT NULL",
                     "ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL"
-            }) {
+            );
+            for (String ddl : ddlStatements) {
                 try {
                     jdbcTemplate.execute(ddl);
                 } catch (Exception ex) {
-                    log.debug("Skipping startup DDL '{}': {}", ddl, ex.getMessage());
+                    log.debug("Skipping startup DDL '{}': {}", ddl.trim().split("\\R")[0], ex.getMessage());
                 }
             }
         }

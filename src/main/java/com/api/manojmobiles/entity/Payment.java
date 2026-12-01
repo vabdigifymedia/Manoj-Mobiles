@@ -44,6 +44,11 @@ public class Payment {
 
     private String pgTransactionId; // Pine Labs order/transaction ID
 
+    private String merchantOrderReference; // Latest merchant_order_reference sent to Pine Labs checkout
+
+    @Builder.Default
+    private Integer attemptCount = 0;
+
     private String paymentMode; // UPI, CREDIT_CARD, DEBIT_CARD etc.
 
     private LocalDateTime paidAt;

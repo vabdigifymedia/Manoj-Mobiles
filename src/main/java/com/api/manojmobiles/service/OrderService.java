@@ -173,34 +173,8 @@ public class OrderService {
                 List<OrderItem> orderItems = new ArrayList<>();
 
                 for (CartItemResponseDTO itemDTO : cartDTO.getItems()) {
-                        // Pessimistic Lock!
-                        ProductVariant variant = productVariantRepository.findForUpdateById(itemDTO.getVariantId())
-                                        .orElseThrow(() -> new ResourceNotFoundException(
-                                                        "Variant not found: " + itemDTO.getVariantId()));
-
-                        if (variant.getStockQty() < itemDTO.getQty()) {
-                                throw new BadRequestException("Insufficient stock for " + variant.getVariantName()
-                                                + ". Only " + variant.getStockQty() + " left.");
-                        }
-
-                        // Deduct stock
-                        int newQty = variant.getStockQty() - itemDTO.getQty();
-                        variant.setStockQty(newQty);
-                        // StockStatus will be updated manually if needed, or by ProductService usually.
-                        // For simplicity:
-                        if (newQty == 0)
-                                variant.setStockStatus(com.api.manojmobiles.entity.enums.StockStatus.OUT_OF_STOCK);
-                        else if (newQty <= 5)
-                                variant.setStockStatus(com.api.manojmobiles.entity.enums.StockStatus.LIMITED_STOCK);
-                        productVariantRepository.save(variant);
-
-                        // Audit
-                        InventoryLog logEntry = InventoryLog.builder()
-                                        .variant(variant)
-                                        .changeQty(-itemDTO.getQty())
-                                        .reason(com.api.manojmobiles.entity.enums.InventoryReason.SALE)
-                                        .build();
-                        inventoryLogRepository.save(logEntry);
+                        // Pessimistic Lock & Deduct Stock
+                        ProductVariant variant = deductVariantStock(itemDTO.getVariantId(), itemDTO.getQty());
 
                         // Calculations
                         BigDecimal itemPrice = variant.getSellingPrice();
@@ -534,7 +508,7 @@ public class OrderService {
                 Order order = orderRepository.findById(orderId)
                                 .orElseThrow(() -> new ResourceNotFoundException("Order not found"));
 
-                User user = userRepository.findByEmail(username)
+                User user = userRepository.findByEmailIgnoreCase(username)
                                 .orElseGet(() -> userRepository.findByPhone(username)
                                                 .orElseThrow(() -> new ResourceNotFoundException("User not found")));
 
@@ -562,7 +536,7 @@ public class OrderService {
                 Order order = orderRepository.findById(orderId)
                                 .orElseThrow(() -> new ResourceNotFoundException("Order not found"));
 
-                User user = userRepository.findByEmail(username)
+                User user = userRepository.findByEmailIgnoreCase(username)
                                 .orElseGet(() -> userRepository.findByPhone(username)
                                                 .orElseThrow(() -> new ResourceNotFoundException("User not found")));
 
@@ -583,14 +557,72 @@ public class OrderService {
                                 || payment.getStatus() == PaymentStatus.REFUND_FAILED) {
                         throw new BadRequestException("Payment is already completed for this order");
                 }
-                if (order.getOrderStatus() == OrderStatus.CANCELLED || order.getOrderStatus() == OrderStatus.PAYMENT_FAILED) {
+                if (order.getOrderStatus() != OrderStatus.PLACED && order.getOrderStatus() != OrderStatus.PAYMENT_FAILED) {
                         throw new BadRequestException("Cannot retry payment for order in status: " + order.getOrderStatus());
+                }
+
+                // Sync active pending transaction first so a completed payment is never double-charged
+                if (payment.getPgTransactionId() != null && !payment.getPgTransactionId().isBlank()
+                                && payment.getStatus() == PaymentStatus.PENDING) {
+                        pineLabsPaymentService.syncPaymentStatusForOrder(order, payment);
+                        payment = paymentRepository.findByOrderId(orderId).orElse(payment);
+                        order = orderRepository.findById(orderId).orElse(order);
+                        if (payment.getStatus() == PaymentStatus.SUCCESS) {
+                                throw new BadRequestException("Payment is already completed for this order");
+                        }
+                }
+
+                // If previous failure/expiry restocked items, re-reserve inventory before opening a new checkout
+                if (order.getOrderStatus() == OrderStatus.PAYMENT_FAILED) {
+                        if (order.getOrderItems() != null) {
+                                for (OrderItem item : order.getOrderItems()) {
+                                        deductVariantStock(item.getVariant().getId(), item.getQty());
+                                }
+                        }
+                        order.setOrderStatus(OrderStatus.PLACED);
+                        order.setUpdatedAt(LocalDateTime.now());
+                        orderRepository.save(order);
+
+                        statusHistoryRepository.save(OrderStatusHistory.builder()
+                                        .order(order)
+                                        .status(OrderStatus.PLACED)
+                                        .changedAt(LocalDateTime.now())
+                                        .note("Payment retry initiated by customer")
+                                        .updatedBy(username)
+                                        .build());
                 }
 
                 String paymentUrl = pineLabsPaymentService.createPaymentOrder(order, payment, returnUrl);
                 OrderResponseDTO dto = mapToDTO(order, order.getOrderItems(), payment);
                 dto.setPaymentUrl(paymentUrl);
                 return dto;
+        }
+
+        private ProductVariant deductVariantStock(UUID variantId, int qty) {
+                ProductVariant variant = productVariantRepository.findForUpdateById(variantId)
+                                .orElseThrow(() -> new ResourceNotFoundException("Variant not found: " + variantId));
+
+                if (variant.getStockQty() < qty) {
+                        throw new BadRequestException("Insufficient stock for " + variant.getVariantName()
+                                        + ". Only " + variant.getStockQty() + " left.");
+                }
+
+                int newQty = variant.getStockQty() - qty;
+                variant.setStockQty(newQty);
+                if (newQty == 0) {
+                        variant.setStockStatus(com.api.manojmobiles.entity.enums.StockStatus.OUT_OF_STOCK);
+                } else if (newQty <= 5) {
+                        variant.setStockStatus(com.api.manojmobiles.entity.enums.StockStatus.LIMITED_STOCK);
+                }
+                productVariantRepository.save(variant);
+
+                InventoryLog logEntry = InventoryLog.builder()
+                                .variant(variant)
+                                .changeQty(-qty)
+                                .reason(com.api.manojmobiles.entity.enums.InventoryReason.SALE)
+                                .build();
+                inventoryLogRepository.save(logEntry);
+                return variant;
         }
 
         @Transactional(readOnly = true)

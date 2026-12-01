@@ -280,4 +280,61 @@ public class PineLabsPaymentServiceTest {
         assertEquals(PaymentStatus.FAILED, payment.getStatus());
         assertEquals(OrderStatus.PAYMENT_FAILED, order.getOrderStatus());
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void testCreatePaymentOrder_RetryGeneratesUniqueMerchantRefAndSavesAttempt() {
+        payment.setPgTransactionId("pine-order-1");
+        payment.setStatus(PaymentStatus.FAILED);
+        payment.setAttemptCount(null); // Also verify legacy null attemptCount handling
+
+        when(pineLabsConfig.getAccessToken()).thenReturn("mock-token");
+        when(pineLabsConfig.getBaseUrl()).thenReturn("https://mock-url.com");
+
+        ArgumentCaptor<HttpEntity<Map<String, Object>>> entityCaptor = ArgumentCaptor.forClass(HttpEntity.class);
+        when(restTemplate.exchange(
+                eq("https://mock-url.com/api/checkout/v1/orders"),
+                eq(HttpMethod.POST),
+                entityCaptor.capture(),
+                ArgumentMatchers.<org.springframework.core.ParameterizedTypeReference<Map<String, Object>>>any()
+        )).thenReturn(ResponseEntity.ok(Map.of(
+                "order_id", "pine-order-2",
+                "redirect_url", "https://checkout.url/retry-2"
+        )));
+
+        String url = pineLabsPaymentService.createPaymentOrder(order, payment, "https://emistore.in/cb");
+
+        assertEquals("https://checkout.url/retry-2", url);
+        Map<String, Object> sentBody = entityCaptor.getValue().getBody();
+        assertNotNull(sentBody);
+        String sentRef = (String) sentBody.get("merchant_order_reference");
+        assertNotNull(sentRef);
+        assertTrue(sentRef.startsWith("ORD-12345-R2-"));
+        assertTrue(sentRef.length() <= 50);
+        assertEquals(2, payment.getAttemptCount());
+        assertEquals(sentRef, payment.getMerchantOrderReference());
+        assertEquals(sentRef, payment.getTxnId());
+        assertEquals("pine-order-2", payment.getPgTransactionId());
+        assertEquals(PaymentStatus.PENDING, payment.getStatus());
+    }
+
+    @Test
+    void testSyncPaymentStatusByOrderNumber_MatchesRetryMerchantOrderReference() {
+        payment.setPgTransactionId("pine-order-2");
+        payment.setMerchantOrderReference("ORD-12345-R2-XYZ123");
+        when(paymentRepository.findByMerchantOrderReference("ORD-12345-R2-XYZ123")).thenReturn(Optional.of(payment));
+        when(pineLabsConfig.getAccessToken()).thenReturn("mock-token");
+        when(pineLabsConfig.getBaseUrl()).thenReturn("https://mock-url.com");
+        when(restTemplate.exchange(
+                eq("https://mock-url.com/api/pay/v1/orders/pine-order-2"),
+                eq(HttpMethod.GET),
+                ArgumentMatchers.<HttpEntity<?>>any(),
+                ArgumentMatchers.<org.springframework.core.ParameterizedTypeReference<Map<String, Object>>>any()
+        )).thenReturn(ResponseEntity.ok(Map.of("data", Map.of("status", "CHARGED", "order_id", "pine-order-2"))));
+
+        pineLabsPaymentService.syncPaymentStatusByOrderNumber("ORD-12345-R2-XYZ123");
+
+        assertEquals(PaymentStatus.SUCCESS, payment.getStatus());
+        assertEquals(OrderStatus.CONFIRMED, order.getOrderStatus());
+    }
 }

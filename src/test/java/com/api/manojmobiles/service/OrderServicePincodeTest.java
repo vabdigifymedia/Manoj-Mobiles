@@ -33,6 +33,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.ArgumentMatchers.isNull;
+import static org.mockito.Mockito.doAnswer;
+import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
 
@@ -362,5 +364,94 @@ public class OrderServicePincodeTest {
         verify(pineLabsPaymentService).initiateRefund(
                 eq(order), eq(payment), isNull(), eq(orderId.toString()), eq("Out of stock"), eq(false));
         verify(shiprocketService).cancelOrderIfSynced(order);
+    }
+
+    @Test
+    @DisplayName("retryOrderPayment re-reserves stock for PAYMENT_FAILED order and issues fresh Pine Labs checkout URL")
+    void retryOrderPayment_paymentFailedOrder_reReservesStockAndRetries() {
+        UUID orderId = UUID.randomUUID();
+        variant.setStockQty(5);
+        variant.setStockStatus(StockStatus.LIMITED_STOCK);
+
+        OrderItem orderItem = OrderItem.builder()
+                .id(UUID.randomUUID())
+                .variant(variant)
+                .qty(2)
+                .price(BigDecimal.valueOf(15000))
+                .subtotal(BigDecimal.valueOf(30000))
+                .build();
+
+        Order order = Order.builder()
+                .id(orderId)
+                .orderNumber("ORD-20261201-77701")
+                .user(user)
+                .address(address)
+                .orderStatus(OrderStatus.PAYMENT_FAILED)
+                .deliveryType(DeliveryType.STANDARD)
+                .totalAmount(BigDecimal.valueOf(30000))
+                .orderItems(List.of(orderItem))
+                .build();
+
+        Payment payment = Payment.builder()
+                .id(UUID.randomUUID())
+                .order(order)
+                .method(PaymentMethod.ONLINE)
+                .amount(BigDecimal.valueOf(30000))
+                .status(PaymentStatus.FAILED)
+                .pgTransactionId("v1-old-failed")
+                .attemptCount(1)
+                .build();
+
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(userRepository.findByEmailIgnoreCase("buyer@example.com")).thenReturn(Optional.of(user));
+        when(paymentRepository.findByOrderId(orderId)).thenReturn(Optional.of(payment));
+        when(productVariantRepository.findForUpdateById(variant.getId())).thenReturn(Optional.of(variant));
+        when(orderRepository.save(any(Order.class))).thenAnswer(inv -> inv.getArgument(0));
+        when(pineLabsPaymentService.createPaymentOrder(eq(order), eq(payment), eq("https://emistore.in/cb")))
+                .thenReturn("https://api.pluralpay.in/checkout/v2");
+
+        OrderResponseDTO result = orderService.retryOrderPayment("buyer@example.com", orderId, "https://emistore.in/cb");
+
+        assertEquals(OrderStatus.PLACED, result.getOrderStatus());
+        assertEquals(3, variant.getStockQty());
+        assertEquals("https://api.pluralpay.in/checkout/v2", result.getPaymentUrl());
+        verify(pineLabsPaymentService).createPaymentOrder(order, payment, "https://emistore.in/cb");
+    }
+
+    @Test
+    @DisplayName("retryOrderPayment syncs pending transaction first and refuses duplicate charge if already paid")
+    void retryOrderPayment_alreadyPaidOnGateway_throwsBadRequest() {
+        UUID orderId = UUID.randomUUID();
+        Order order = Order.builder()
+                .id(orderId)
+                .orderNumber("ORD-20261201-77702")
+                .user(user)
+                .address(address)
+                .orderStatus(OrderStatus.PLACED)
+                .deliveryType(DeliveryType.STANDARD)
+                .totalAmount(BigDecimal.valueOf(15000))
+                .build();
+
+        Payment payment = Payment.builder()
+                .id(UUID.randomUUID())
+                .order(order)
+                .method(PaymentMethod.ONLINE)
+                .amount(BigDecimal.valueOf(15000))
+                .status(PaymentStatus.PENDING)
+                .pgTransactionId("v1-active-paid")
+                .build();
+
+        when(orderRepository.findById(orderId)).thenReturn(Optional.of(order));
+        when(userRepository.findByEmailIgnoreCase("buyer@example.com")).thenReturn(Optional.of(user));
+        when(paymentRepository.findByOrderId(orderId)).thenReturn(Optional.of(payment));
+        doAnswer(inv -> {
+            payment.setStatus(PaymentStatus.SUCCESS);
+            order.setOrderStatus(OrderStatus.CONFIRMED);
+            return null;
+        }).when(pineLabsPaymentService).syncPaymentStatusForOrder(order, payment);
+
+        assertThrows(BadRequestException.class,
+                () -> orderService.retryOrderPayment("buyer@example.com", orderId, "https://emistore.in/cb"));
+        verify(pineLabsPaymentService, never()).createPaymentOrder(any(), any(), any());
     }
 }

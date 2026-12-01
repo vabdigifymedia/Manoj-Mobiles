@@ -90,9 +90,24 @@ public class PineLabsPaymentService {
     /**
      * Creates a Pine Labs Plural v2 checkout order and returns the hosted redirect URL.
      * Amount is sent in paisa (INR smallest unit).
+     * Generates a fresh unique merchant_order_reference on retries so Pine Labs never rejects with 422 DUPLICATE_REQUEST.
      */
     public String createPaymentOrder(Order order, Payment payment, String returnUrl) {
+        if (payment.getStatus() == PaymentStatus.SUCCESS
+                || payment.getStatus() == PaymentStatus.REFUND_PENDING
+                || payment.getStatus() == PaymentStatus.REFUNDED) {
+            throw new BadRequestException("Payment is already completed for this order");
+        }
+
         try {
+            int prevAttempts = payment.getAttemptCount() != null ? payment.getAttemptCount() : 0;
+            if (prevAttempts == 0 && ((payment.getPgTransactionId() != null && !payment.getPgTransactionId().isBlank())
+                    || (payment.getMerchantOrderReference() != null && !payment.getMerchantOrderReference().isBlank()))) {
+                prevAttempts = 1;
+            }
+            int attempt = prevAttempts + 1;
+            String merchantRef = buildUniqueMerchantReference(order.getOrderNumber(), attempt);
+
             long amountInPaisa = order.getTotalAmount()
                     .multiply(BigDecimal.valueOf(100))
                     .setScale(0, RoundingMode.HALF_UP)
@@ -103,7 +118,7 @@ public class PineLabsPaymentService {
             orderAmount.put("currency", "INR");
 
             Map<String, Object> body = new LinkedHashMap<>();
-            body.put("merchant_order_reference", order.getOrderNumber());
+            body.put("merchant_order_reference", merchantRef);
             body.put("order_amount", orderAmount);
             body.put("integration_mode", "REDIRECT");
 
@@ -133,13 +148,17 @@ public class PineLabsPaymentService {
             String plOrderId = extractString(data, responseBody, "order_id");
             String redirectUrl = extractString(data, responseBody, "redirect_url");
 
+            payment.setAttemptCount(attempt);
+            payment.setMerchantOrderReference(merchantRef);
+            payment.setTxnId(merchantRef);
+            payment.setStatus(PaymentStatus.PENDING);
             if (plOrderId != null) {
                 payment.setPgTransactionId(plOrderId);
-                paymentRepository.save(payment);
             }
+            paymentRepository.save(payment);
 
-            log.info("Pine Labs order created: {} for order {}, redirectUrl: {}",
-                    plOrderId, order.getOrderNumber(), redirectUrl);
+            log.info("Pine Labs order created: {} for order {} (attempt={}, merchantRef={}), redirectUrl: {}",
+                    plOrderId, order.getOrderNumber(), attempt, merchantRef, redirectUrl);
 
             return redirectUrl;
 
@@ -150,6 +169,17 @@ public class PineLabsPaymentService {
                     order.getOrderNumber(), e.getMessage(), e);
             throw new BadRequestException("Payment gateway error: " + e.getMessage());
         }
+    }
+
+    private String buildUniqueMerchantReference(String orderNumber, int attempt) {
+        String base = (orderNumber != null && !orderNumber.isBlank()) ? orderNumber.trim() : "ORD";
+        if (attempt <= 1) {
+            return base.length() > 50 ? base.substring(0, 50) : base;
+        }
+        String suffix = "-R" + attempt + "-" + UUID.randomUUID().toString().replace("-", "").substring(0, 6).toUpperCase(Locale.ROOT);
+        int maxBaseLen = Math.max(1, 50 - suffix.length());
+        String trimmedBase = base.length() > maxBaseLen ? base.substring(0, maxBaseLen) : base;
+        return trimmedBase + suffix;
     }
 
     /**
@@ -192,7 +222,23 @@ public class PineLabsPaymentService {
         if (orderNumber == null || orderNumber.isBlank()) {
             return;
         }
-        Order order = orderRepository.findByOrderNumber(orderNumber.trim())
+        String trimmedRef = orderNumber.trim();
+        Optional<Payment> byMerchantRef = paymentRepository.findByMerchantOrderReference(trimmedRef);
+        if (byMerchantRef.isPresent()) {
+            Payment payment = byMerchantRef.get();
+            if (payment.getStatus() == PaymentStatus.REFUND_PENDING) {
+                syncRefundEntity(payment);
+                return;
+            }
+            if (payment.getPgTransactionId() == null || payment.getPgTransactionId().isBlank()) {
+                log.warn("Cannot sync Pine Labs status for {} — pgTransactionId is null", trimmedRef);
+                return;
+            }
+            syncPaymentEntity(payment, payment.getPgTransactionId());
+            return;
+        }
+
+        Order order = orderRepository.findByOrderNumber(trimmedRef)
                 .orElseThrow(() -> new ResourceNotFoundException("Order not found for reference: " + orderNumber));
         Payment payment = paymentRepository.findByOrderId(order.getId())
                 .orElseThrow(() -> new BadRequestException("Payment not found for order: " + orderNumber));
@@ -252,10 +298,11 @@ public class PineLabsPaymentService {
             String paymentMode = extractPaymentMode(data);
 
             if ("CHARGED".equalsIgnoreCase(status) || "CAPTURED".equalsIgnoreCase(status)
-                    || "PROCESSED".equalsIgnoreCase(status) || "SUCCESS".equalsIgnoreCase(status)) {
+                    || "PROCESSED".equalsIgnoreCase(status) || "SUCCESS".equalsIgnoreCase(status)
+                    || "COMPLETED".equalsIgnoreCase(status)) {
                 markPaymentSuccess(order, payment, pgOrderId, paymentMode);
 
-            } else if ("FAILED".equalsIgnoreCase(status) || "CANCELLED".equalsIgnoreCase(status)) {
+            } else if (isFailureStatus(status)) {
                 markPaymentFailed(order, payment);
 
             } else {
@@ -521,19 +568,28 @@ public class PineLabsPaymentService {
     }
 
     private void markPaymentFailed(Order order, Payment payment) {
+        if (payment.getStatus() != PaymentStatus.FAILED) {
+            payment.setStatus(PaymentStatus.FAILED);
+            paymentRepository.save(payment);
+        }
         if (order.getOrderStatus() == OrderStatus.PAYMENT_FAILED
                 || order.getOrderStatus() == OrderStatus.CANCELLED) {
             return;
         }
-        payment.setStatus(PaymentStatus.FAILED);
         order.setOrderStatus(OrderStatus.PAYMENT_FAILED);
         order.setUpdatedAt(LocalDateTime.now());
-
-        paymentRepository.save(payment);
         orderRepository.save(order);
 
         log.info("Payment FAILED for order {}", order.getOrderNumber());
         onPaymentFailed(order, payment);
+    }
+
+    private boolean isFailureStatus(String status) {
+        if (status == null) return false;
+        String upper = status.trim().toUpperCase(Locale.ROOT);
+        return upper.equals("FAILED") || upper.equals("CANCELLED") || upper.equals("CANCELED")
+                || upper.equals("EXPIRED") || upper.equals("DECLINED")
+                || upper.equals("ABORTED") || upper.equals("AUTHORIZATION_FAILED") || upper.equals("VOID");
     }
 
     private void onRefundProcessed(Order order, Payment payment, BigDecimal amount) {
