@@ -42,6 +42,8 @@ public class CartServiceTest {
     private ProductVariantRepository productVariantRepository;
     @Mock
     private UserRepository userRepository;
+    @Mock
+    private ProtectionPlanService protectionPlanService;
 
     @InjectMocks
     private CartService cartService;
@@ -91,7 +93,8 @@ public class CartServiceTest {
 
         when(cartRepository.findByGuestId(guestId)).thenReturn(Optional.of(cart));
         when(productVariantRepository.findById(variant.getId())).thenReturn(Optional.of(variant));
-        when(cartItemRepository.findByCartIdAndVariantId(cart.getId(), variant.getId())).thenReturn(Optional.empty());
+        when(cartItemRepository.findByCartIdAndVariantIdAndProtectionPlanIdIsNull(cart.getId(), variant.getId()))
+                .thenReturn(Optional.empty());
 
         AddToCartRequestDTO req = new AddToCartRequestDTO();
         req.setVariantId(variant.getId());
@@ -168,5 +171,53 @@ public class CartServiceTest {
     void testMergeWithInvalidGuestId() {
         cartService.mergeGuestCart("test@test.com", "");
         verify(cartRepository, never()).findByGuestId(anyString());
+    }
+
+    @Test
+    void testAddSameVariantWithDifferentProtectionPlanCreatesSeparateCartItemAndIncludesSubtotal() {
+        String guestId = "guest-prot";
+        UUID planId = UUID.randomUUID();
+        Cart cart = new Cart();
+        cart.setId(UUID.randomUUID());
+        cart.setGuestId(guestId);
+
+        CartItem plainItem = CartItem.builder()
+                .id(UUID.randomUUID())
+                .cart(cart)
+                .variant(variant)
+                .qty(1)
+                .priceAtAdd(new BigDecimal("100"))
+                .build();
+        CartItem protectedItem = CartItem.builder()
+                .id(UUID.randomUUID())
+                .cart(cart)
+                .variant(variant)
+                .qty(2)
+                .priceAtAdd(new BigDecimal("100"))
+                .protectionPlanId(planId)
+                .protectionPlanName("Screen Protection")
+                .protectionPlanProvider("Onsitego")
+                .protectionPlanTenure("1 Year")
+                .protectionPlanPrice(new BigDecimal("25"))
+                .build();
+        cart.setItems(List.of(plainItem, protectedItem));
+
+        when(cartRepository.findByGuestId(guestId)).thenReturn(Optional.of(cart));
+        when(productVariantRepository.findById(variant.getId())).thenReturn(Optional.of(variant));
+        when(protectionPlanService.resolveProtectionPlanForVariant(
+                any(), eq(variant.getId()), eq(planId), eq(new BigDecimal("100"))))
+                .thenReturn(new ProtectionPlanService.ResolvedProtectionPlan(
+                        planId, "Screen Protection", "Onsitego", "1 Year", new BigDecimal("25")));
+        when(cartItemRepository.findByCartIdAndVariantIdAndProtectionPlanId(cart.getId(), variant.getId(), planId))
+                .thenReturn(Optional.of(protectedItem));
+
+        AddToCartRequestDTO req = new AddToCartRequestDTO(variant.getId(), 1, planId);
+        CartResponseDTO res = cartService.addToCart(null, guestId, req);
+
+        // protectedItem qty became 3: (100 * 3) + (25 * 3) = 375; plainItem: 100 -> total 475
+        assertEquals(2, res.getItems().size());
+        assertEquals(new BigDecimal("475"), res.getCartTotal());
+        assertEquals(planId, res.getItems().get(1).getProtectionPlanId());
+        assertEquals(new BigDecimal("375"), res.getItems().get(1).getSubtotal());
     }
 }

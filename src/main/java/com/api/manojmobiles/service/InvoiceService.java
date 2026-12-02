@@ -191,7 +191,8 @@ public class InvoiceService {
                 && !sellerState.equalsIgnoreCase(placeOfSupply);
 
         List<InvoiceResponseDTO.InvoiceItemDTO> invoiceItems = new ArrayList<>();
-        BigDecimal itemsSubtotal = BigDecimal.ZERO;
+        BigDecimal deviceSubtotal = BigDecimal.ZERO;
+        BigDecimal protectionPlansSubtotal = BigDecimal.ZERO;
         BigDecimal taxableSubtotal = BigDecimal.ZERO;
         BigDecimal totalCgst = BigDecimal.ZERO;
         BigDecimal totalSgst = BigDecimal.ZERO;
@@ -235,7 +236,13 @@ public class InvoiceService {
                 sgst = taxAmount.subtract(cgst).setScale(2, RoundingMode.HALF_UP);
             }
 
-            itemsSubtotal = itemsSubtotal.add(lineTotal);
+            BigDecimal protectionPlanUnitPrice = item.getProtectionPlanPrice();
+            BigDecimal protectionPlanTotal = protectionPlanUnitPrice != null
+                    ? protectionPlanUnitPrice.multiply(BigDecimal.valueOf(item.getQty())).setScale(2, RoundingMode.HALF_UP)
+                    : BigDecimal.ZERO.setScale(2, RoundingMode.HALF_UP);
+
+            deviceSubtotal = deviceSubtotal.add(lineTotal);
+            protectionPlansSubtotal = protectionPlansSubtotal.add(protectionPlanTotal);
             taxableSubtotal = taxableSubtotal.add(taxableValue);
             totalCgst = totalCgst.add(cgst);
             totalSgst = totalSgst.add(sgst);
@@ -258,8 +265,20 @@ public class InvoiceService {
                     .sgstAmount(sgst)
                     .igstAmount(igst)
                     .taxAmount(taxAmount)
+                    .protectionPlanId(item.getProtectionPlanId())
+                    .protectionPlanName(item.getProtectionPlanName())
+                    .protectionPlanProvider(item.getProtectionPlanProvider())
+                    .protectionPlanTenure(item.getProtectionPlanTenure())
+                    .protectionPlanPrice(protectionPlanUnitPrice != null
+                            ? protectionPlanUnitPrice.setScale(2, RoundingMode.HALF_UP)
+                            : null)
+                    .protectionPlanTotal(protectionPlanUnitPrice != null ? protectionPlanTotal : null)
+                    .protectionPolicyNumber(item.getProtectionPolicyNumber())
+                    .protectionActivationStatus(item.getProtectionActivationStatus())
                     .build());
         }
+
+        BigDecimal itemsSubtotal = deviceSubtotal.add(protectionPlansSubtotal);
 
         AddressResponseDTO addressDTO = address != null
                 ? AddressResponseDTO.builder()
@@ -310,6 +329,8 @@ public class InvoiceService {
                 .placeOfSupply(placeOfSupply)
                 .interState(interState)
                 .items(invoiceItems)
+                .deviceSubtotal(deviceSubtotal.setScale(2, RoundingMode.HALF_UP))
+                .protectionPlansSubtotal(protectionPlansSubtotal.setScale(2, RoundingMode.HALF_UP))
                 .itemsSubtotal(itemsSubtotal.setScale(2, RoundingMode.HALF_UP))
                 .taxableSubtotal(taxableSubtotal.setScale(2, RoundingMode.HALF_UP))
                 .totalCgst(totalCgst.setScale(2, RoundingMode.HALF_UP))

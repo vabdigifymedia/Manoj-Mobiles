@@ -5,6 +5,7 @@ import com.api.manojmobiles.dto.delivery.OrderTrackingSnapshotDTO;
 import com.api.manojmobiles.dto.invoice.InvoiceResponseDTO;
 import com.api.manojmobiles.dto.order.OrderResponseDTO;
 import com.api.manojmobiles.dto.order.UpdateOrderStatusRequestDTO;
+import com.api.manojmobiles.dto.protection.UpdateOrderItemProtectionStatusRequestDTO;
 import com.api.manojmobiles.dto.shiprocket.ShiprocketDispatchRequestDTO;
 import com.api.manojmobiles.dto.shiprocket.ShiprocketDispatchResponseDTO;
 import com.api.manojmobiles.dto.shiprocket.ShiprocketServiceabilityResponseDTO;
@@ -163,5 +164,16 @@ public class AdminOrderController {
         return ResponseEntity.ok(ApiResponse.success(
                 "Invoice fetched successfully",
                 invoiceService.getInvoiceForAdmin(orderId)));
+    }
+
+    @PatchMapping("/{orderId}/items/{itemId}/protection-status")
+    @Operation(summary = "Update Onsitego protection activation status & policy number for an order item")
+    public ResponseEntity<ApiResponse<OrderResponseDTO>> updateOrderItemProtectionStatus(
+            @PathVariable UUID orderId,
+            @PathVariable UUID itemId,
+            @Valid @RequestBody UpdateOrderItemProtectionStatusRequestDTO request) {
+        return ResponseEntity.ok(ApiResponse.success(
+                "Protection plan status updated successfully",
+                orderService.updateOrderItemProtectionStatus(orderId, itemId, request)));
     }
 }

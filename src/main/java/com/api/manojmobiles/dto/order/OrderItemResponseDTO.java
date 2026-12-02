@@ -1,5 +1,6 @@
 package com.api.manojmobiles.dto.order;
 
+import com.api.manojmobiles.entity.enums.ProtectionActivationStatus;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -22,4 +23,11 @@ public class OrderItemResponseDTO {
     private Integer qty;
     private BigDecimal price;
     private BigDecimal subtotal;
+    private UUID protectionPlanId;
+    private String protectionPlanName;
+    private String protectionPlanProvider;
+    private String protectionPlanTenure;
+    private BigDecimal protectionPlanPrice;
+    private String protectionPolicyNumber;
+    private ProtectionActivationStatus protectionActivationStatus;
 }

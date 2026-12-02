@@ -251,4 +251,14 @@ public class ProductController {
                 "Product card discounts updated successfully",
                 productService.updateProductCardDiscounts(productId, request.getCardDiscounts())));
     }
+
+    @PutMapping("/api/products/{productId}/protection-plans")
+    @PreAuthorize("hasRole('ADMIN')")
+    public ResponseEntity<ApiResponse<List<com.api.manojmobiles.dto.protection.ProductProtectionPlanResponseDTO>>> saveProductProtectionPlans(
+            @PathVariable UUID productId,
+            @Valid @RequestBody com.api.manojmobiles.dto.protection.ProductProtectionPlanBulkRequestDTO request) {
+        return ResponseEntity.ok(ApiResponse.success(
+                "Product protection plans updated successfully",
+                productService.updateProductProtectionPlans(productId, request.getProtectionPlans())));
+    }
 }

@@ -82,7 +82,26 @@ public class DataInitializer implements CommandLineRunner {
                     "ALTER TABLE return_requests DROP CONSTRAINT IF EXISTS return_requests_status_check",
                     "ALTER TABLE return_requests ADD CONSTRAINT return_requests_status_check CHECK (status IN ('REQUESTED','APPROVED','PICKED','REFUNDED','REJECTED'))",
                     "ALTER TABLE users ALTER COLUMN phone DROP NOT NULL",
-                    "ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL"
+                    "ALTER TABLE users ALTER COLUMN password_hash DROP NOT NULL",
+                    // Replace legacy unique(cart_id, variant_id) constraint on cart_item so same variant with different protection plans can coexist
+                    """
+                    DO $$
+                    DECLARE r RECORD;
+                    BEGIN
+                        FOR r IN
+                            SELECT c.conname
+                            FROM pg_constraint c
+                            WHERE c.contype = 'u'
+                              AND c.conrelid = 'cart_item'::regclass
+                        LOOP
+                            EXECUTE format('ALTER TABLE cart_item DROP CONSTRAINT IF EXISTS %I', r.conname);
+                        END LOOP;
+                    END $$;
+                    """,
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uk_cart_item_no_plan ON cart_item (cart_id, variant_id) WHERE protection_plan_id IS NULL",
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uk_cart_item_with_plan ON cart_item (cart_id, variant_id, protection_plan_id) WHERE protection_plan_id IS NOT NULL",
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uk_ppp_product_plan_null_variant ON product_protection_plans (product_id, protection_plan_id) WHERE variant_id IS NULL",
+                    "CREATE UNIQUE INDEX IF NOT EXISTS uk_ppp_variant_plan ON product_protection_plans (variant_id, protection_plan_id) WHERE variant_id IS NOT NULL"
             );
             for (String ddl : ddlStatements) {
                 try {

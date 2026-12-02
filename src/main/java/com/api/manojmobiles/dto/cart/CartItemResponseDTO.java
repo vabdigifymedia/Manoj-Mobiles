@@ -24,4 +24,9 @@ public class CartItemResponseDTO {
     private BigDecimal subtotal;
     private String stockStatus;
     private Boolean isAvailable;
+    private UUID protectionPlanId;
+    private String protectionPlanName;
+    private String protectionPlanProvider;
+    private String protectionPlanTenure;
+    private BigDecimal protectionPlanPrice;
 }

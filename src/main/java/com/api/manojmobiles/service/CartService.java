@@ -4,6 +4,7 @@ import com.api.manojmobiles.dto.cart.AddToCartRequestDTO;
 import com.api.manojmobiles.dto.cart.CartItemResponseDTO;
 import com.api.manojmobiles.dto.cart.CartResponseDTO;
 import com.api.manojmobiles.dto.cart.UpdateCartItemRequestDTO;
+import com.api.manojmobiles.dto.protection.UpdateCartItemProtectionPlanRequestDTO;
 import com.api.manojmobiles.entity.Cart;
 import com.api.manojmobiles.entity.CartItem;
 import com.api.manojmobiles.entity.ProductVariant;
@@ -25,6 +26,7 @@ import java.math.BigDecimal;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 import java.util.Optional;
 import java.util.UUID;
 
@@ -36,6 +38,7 @@ public class CartService {
     private final CartItemRepository cartItemRepository;
     private final ProductVariantRepository productVariantRepository;
     private final UserRepository userRepository;
+    private final ProtectionPlanService protectionPlanService;
 
     @Value("${app.cart.max-qty-per-item:5}")
     private int maxQtyPerItem;
@@ -86,12 +89,20 @@ public class CartService {
         }
 
         int requestedQty = request.getQty();
-        
-        Optional<CartItem> existingItemOpt = cartItemRepository.findByCartIdAndVariantId(cart.getId(), variant.getId());
-        
+        UUID requestedPlanId = request.getProtectionPlanId();
+
+        ProtectionPlanService.ResolvedProtectionPlan resolvedPlan = requestedPlanId != null
+                ? protectionPlanService.resolveProtectionPlanForVariant(
+                        variant.getProduct().getId(), variant.getId(), requestedPlanId, variant.getSellingPrice())
+                : null;
+
+        Optional<CartItem> existingItemOpt = requestedPlanId != null
+                ? cartItemRepository.findByCartIdAndVariantIdAndProtectionPlanId(cart.getId(), variant.getId(), requestedPlanId)
+                : cartItemRepository.findByCartIdAndVariantIdAndProtectionPlanIdIsNull(cart.getId(), variant.getId());
+
         CartItem cartItem;
         int newTotalQty = requestedQty;
-        
+
         if (existingItemOpt.isPresent()) {
             cartItem = existingItemOpt.get();
             newTotalQty = cartItem.getQty() + requestedQty;
@@ -103,6 +114,8 @@ public class CartService {
                     .build();
         }
 
+        applyProtectionPlanSnapshot(cartItem, resolvedPlan);
+
         // Check limits
         validateQuantityLimits(newTotalQty, variant);
 
@@ -113,6 +126,66 @@ public class CartService {
         cartRepository.save(cart);
 
         return mapToCartResponseDTO(cart);
+    }
+
+    @Transactional
+    public CartResponseDTO updateItemProtectionPlan(
+            String username,
+            String guestId,
+            UUID itemId,
+            UpdateCartItemProtectionPlanRequestDTO request) {
+        CartItem cartItem = cartItemRepository.findById(itemId)
+                .orElseThrow(() -> new ResourceNotFoundException("Cart item not found"));
+
+        verifyCartOwnership(username, guestId, cartItem.getCart());
+
+        ProductVariant variant = cartItem.getVariant();
+        Cart cart = cartItem.getCart();
+        UUID targetPlanId = request != null ? request.getProtectionPlanId() : null;
+
+        ProtectionPlanService.ResolvedProtectionPlan resolvedPlan = targetPlanId != null
+                ? protectionPlanService.resolveProtectionPlanForVariant(
+                        variant.getProduct().getId(), variant.getId(), targetPlanId, variant.getSellingPrice())
+                : null;
+
+        Optional<CartItem> matchingExistingOpt = targetPlanId != null
+                ? cartItemRepository.findByCartIdAndVariantIdAndProtectionPlanId(cart.getId(), variant.getId(), targetPlanId)
+                : cartItemRepository.findByCartIdAndVariantIdAndProtectionPlanIdIsNull(cart.getId(), variant.getId());
+
+        if (matchingExistingOpt.isPresent() && !matchingExistingOpt.get().getId().equals(cartItem.getId())) {
+            CartItem targetItem = matchingExistingOpt.get();
+            int combinedQty = targetItem.getQty() + cartItem.getQty();
+            validateQuantityLimits(combinedQty, variant);
+            targetItem.setQty(combinedQty);
+            applyProtectionPlanSnapshot(targetItem, resolvedPlan);
+            cartItemRepository.save(targetItem);
+            cartItemRepository.delete(cartItem);
+        } else {
+            applyProtectionPlanSnapshot(cartItem, resolvedPlan);
+            cartItemRepository.save(cartItem);
+        }
+
+        cart.setUpdatedAt(LocalDateTime.now());
+        cartRepository.save(cart);
+        Cart refreshedCart = cartRepository.findById(cart.getId()).orElse(cart);
+        return mapToCartResponseDTO(refreshedCart);
+    }
+
+    private void applyProtectionPlanSnapshot(
+            CartItem cartItem, ProtectionPlanService.ResolvedProtectionPlan resolvedPlan) {
+        if (resolvedPlan == null) {
+            cartItem.setProtectionPlanId(null);
+            cartItem.setProtectionPlanName(null);
+            cartItem.setProtectionPlanProvider(null);
+            cartItem.setProtectionPlanTenure(null);
+            cartItem.setProtectionPlanPrice(null);
+        } else {
+            cartItem.setProtectionPlanId(resolvedPlan.protectionPlanId());
+            cartItem.setProtectionPlanName(resolvedPlan.protectionPlanName());
+            cartItem.setProtectionPlanProvider(resolvedPlan.protectionPlanProvider());
+            cartItem.setProtectionPlanTenure(resolvedPlan.protectionPlanTenure());
+            cartItem.setProtectionPlanPrice(resolvedPlan.protectionPlanPrice());
+        }
     }
 
     @Transactional
@@ -200,7 +273,8 @@ public class CartService {
 
             for (CartItem guestItem : guestCart.getItems()) {
                 Optional<CartItem> existingUserItemOpt = userItems.stream()
-                        .filter(i -> i.getVariant().getId().equals(guestItem.getVariant().getId()))
+                        .filter(i -> i.getVariant().getId().equals(guestItem.getVariant().getId())
+                                && Objects.equals(i.getProtectionPlanId(), guestItem.getProtectionPlanId()))
                         .findFirst();
 
                 if (existingUserItemOpt.isPresent()) {
@@ -266,9 +340,15 @@ public class CartService {
             ProductVariant variant = item.getVariant();
             boolean isAvailable = variant.getProduct().getStatus() == ProductStatus.ACTIVE;
             BigDecimal currentPrice = variant.getSellingPrice();
-            
-            // Calculate subtotal
-            BigDecimal subtotal = currentPrice.multiply(BigDecimal.valueOf(item.getQty()));
+            BigDecimal qtyBd = BigDecimal.valueOf(item.getQty());
+            BigDecimal deviceSubtotal = currentPrice.multiply(qtyBd);
+            BigDecimal protectionUnitPrice = item.getProtectionPlanPrice();
+            BigDecimal protectionSubtotal = protectionUnitPrice != null
+                    ? protectionUnitPrice.multiply(qtyBd)
+                    : BigDecimal.ZERO;
+
+            // Include protection plan total inside item subtotal and cart total
+            BigDecimal subtotal = deviceSubtotal.add(protectionSubtotal);
             
             String stockStatus;
             if (variant.getStockQty() == 0) {
@@ -297,6 +377,11 @@ public class CartService {
                     .subtotal(subtotal)
                     .stockStatus(stockStatus)
                     .isAvailable(isAvailable)
+                    .protectionPlanId(item.getProtectionPlanId())
+                    .protectionPlanName(item.getProtectionPlanName())
+                    .protectionPlanProvider(item.getProtectionPlanProvider())
+                    .protectionPlanTenure(item.getProtectionPlanTenure())
+                    .protectionPlanPrice(protectionUnitPrice)
                     .build());
         }
 

@@ -208,18 +208,22 @@ public class BankCardService {
                 throw new BadRequestException("Each cart item must provide variantId or productId");
             }
 
-            BigDecimal lineTotal = item.getLineTotal();
-            if (lineTotal == null) {
-                if (resolvedVariant != null && resolvedVariant.getSellingPrice() != null) {
-                    int qty = item.getQty() != null && item.getQty() > 0 ? item.getQty() : 1;
-                    lineTotal = resolvedVariant.getSellingPrice().multiply(BigDecimal.valueOf(qty));
-                } else {
-                    throw new BadRequestException("lineTotal is required when variantId is omitted");
-                }
+            // Strictly compute card-discountable amount from device selling price * qty
+            // so attached protection plan add-ons are never discounted.
+            BigDecimal deviceLineTotal;
+            if (resolvedVariant != null
+                    && resolvedVariant.getSellingPrice() != null
+                    && item.getQty() != null
+                    && item.getQty() > 0) {
+                deviceLineTotal = resolvedVariant.getSellingPrice().multiply(BigDecimal.valueOf(item.getQty()));
+            } else if (item.getLineTotal() != null) {
+                deviceLineTotal = item.getLineTotal();
+            } else {
+                throw new BadRequestException("lineTotal is required when variantId/qty are omitted");
             }
 
-            productSubtotals.merge(resolvedProductId, lineTotal, BigDecimal::add);
-            cartSubtotal = cartSubtotal.add(lineTotal);
+            productSubtotals.merge(resolvedProductId, deviceLineTotal, BigDecimal::add);
+            cartSubtotal = cartSubtotal.add(deviceLineTotal);
         }
 
         if (productSubtotals.isEmpty()) {

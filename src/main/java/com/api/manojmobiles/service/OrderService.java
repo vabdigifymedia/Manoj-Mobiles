@@ -7,10 +7,12 @@ import com.api.manojmobiles.dto.cart.CartResponseDTO;
 import com.api.manojmobiles.dto.order.OrderItemResponseDTO;
 import com.api.manojmobiles.dto.order.OrderResponseDTO;
 import com.api.manojmobiles.dto.order.PlaceOrderRequestDTO;
+import com.api.manojmobiles.dto.protection.UpdateOrderItemProtectionStatusRequestDTO;
 import com.api.manojmobiles.entity.*;
 import com.api.manojmobiles.entity.enums.OrderStatus;
 import com.api.manojmobiles.entity.enums.PaymentMethod;
 import com.api.manojmobiles.entity.enums.PaymentStatus;
+import com.api.manojmobiles.entity.enums.ProtectionActivationStatus;
 import com.api.manojmobiles.entity.enums.NotificationType;
 import com.api.manojmobiles.exception.BadRequestException;
 import com.api.manojmobiles.exception.ResourceNotFoundException;
@@ -72,6 +74,7 @@ public class OrderService {
         private final ShipmentRepository shipmentRepository;
         private final LiveLocationService liveLocationService;
         private final BankCardService bankCardService;
+        private final ProtectionPlanService protectionPlanService;
 
         @Value("${app.payment.mock-enabled:false}")
         private boolean mockPaymentEnabled;
@@ -172,6 +175,7 @@ public class OrderService {
 
                 // 6. Calculate Totals and Deduct Stock safely
                 BigDecimal subTotal = BigDecimal.ZERO;
+                BigDecimal protectionTotal = BigDecimal.ZERO;
                 BigDecimal gstTotal = BigDecimal.ZERO;
                 List<OrderItem> orderItems = new ArrayList<>();
                 Map<UUID, BigDecimal> productSubtotals = new LinkedHashMap<>();
@@ -180,7 +184,7 @@ public class OrderService {
                         // Pessimistic Lock & Deduct Stock
                         ProductVariant variant = deductVariantStock(itemDTO.getVariantId(), itemDTO.getQty());
 
-                        // Calculations
+                        // Calculations (device selling price only inside subTotal & productSubtotals)
                         BigDecimal itemPrice = variant.getSellingPrice();
                         BigDecimal itemSubTotal = itemPrice.multiply(BigDecimal.valueOf(itemDTO.getQty()));
                         if (variant.getProduct() != null) {
@@ -196,13 +200,37 @@ public class OrderService {
                         subTotal = subTotal.add(itemSubTotal);
                         gstTotal = gstTotal.add(gstAmount);
 
-                        // Create OrderItem
+                        // Create OrderItem + server-side protection plan snapshot if attached
                         OrderItem orderItem = new OrderItem();
                         orderItem.setOrder(order);
                         orderItem.setVariant(variant);
                         orderItem.setQty(itemDTO.getQty());
                         orderItem.setPrice(itemPrice);
                         orderItem.setSubtotal(itemSubTotal);
+
+                        if (itemDTO.getProtectionPlanId() != null) {
+                                UUID productId = variant.getProduct() != null ? variant.getProduct().getId() : null;
+                                ProtectionPlanService.ResolvedProtectionPlan resolvedPlan = protectionPlanService
+                                                .resolveProtectionPlanForVariant(
+                                                                productId,
+                                                                variant.getId(),
+                                                                itemDTO.getProtectionPlanId(),
+                                                                itemPrice);
+                                if (resolvedPlan != null) {
+                                        orderItem.setProtectionPlanId(resolvedPlan.protectionPlanId());
+                                        orderItem.setProtectionPlanName(resolvedPlan.protectionPlanName());
+                                        orderItem.setProtectionPlanProvider(resolvedPlan.protectionPlanProvider());
+                                        orderItem.setProtectionPlanTenure(resolvedPlan.protectionPlanTenure());
+                                        orderItem.setProtectionPlanPrice(resolvedPlan.protectionPlanPrice());
+                                        orderItem.setProtectionActivationStatus(ProtectionActivationStatus.PENDING_ACTIVATION);
+                                        protectionTotal = protectionTotal.add(
+                                                        resolvedPlan.protectionPlanPrice()
+                                                                        .multiply(BigDecimal.valueOf(itemDTO.getQty())));
+                                }
+                        } else {
+                                orderItem.setProtectionActivationStatus(ProtectionActivationStatus.NONE);
+                        }
+
                         orderItems.add(orderItemRepository.save(orderItem));
                 }
 
@@ -228,7 +256,9 @@ public class OrderService {
                 BigDecimal effectiveDeliveryCharge = deliveryCharge != null ? deliveryCharge : BigDecimal.ZERO;
                 order.setDeliveryCharge(effectiveDeliveryCharge);
                 order.setDiscountAmount(discountAmount);
-                order.setTotalAmount(subTotal.subtract(discountAmount).max(BigDecimal.ZERO).add(effectiveDeliveryCharge));
+                order.setTotalAmount(subTotal.subtract(discountAmount).max(BigDecimal.ZERO)
+                                .add(protectionTotal)
+                                .add(effectiveDeliveryCharge));
                 order.setGstAmount(gstTotal);
                 orderRepository.save(order);
 
@@ -802,6 +832,32 @@ public class OrderService {
                 return mapToDTO(order, order.getOrderItems(), refreshed);
         }
 
+        @Transactional
+        public OrderResponseDTO updateOrderItemProtectionStatus(
+                        UUID orderId, UUID itemId, UpdateOrderItemProtectionStatusRequestDTO request) {
+                Order order = orderRepository.findById(orderId)
+                                .orElseThrow(() -> new ResourceNotFoundException("Order not found"));
+                OrderItem orderItem = orderItemRepository.findById(itemId)
+                                .orElseThrow(() -> new ResourceNotFoundException("Order item not found"));
+
+                if (orderItem.getOrder() == null || !orderItem.getOrder().getId().equals(orderId)) {
+                        throw new BadRequestException("Order item does not belong to order " + orderId);
+                }
+                if (orderItem.getProtectionPlanId() == null) {
+                        throw new BadRequestException("No protection plan is attached to this order item");
+                }
+
+                orderItem.setProtectionActivationStatus(request.getProtectionActivationStatus());
+                if (request.getProtectionPolicyNumber() != null) {
+                        String trimmed = request.getProtectionPolicyNumber().trim();
+                        orderItem.setProtectionPolicyNumber(trimmed.isEmpty() ? null : trimmed);
+                }
+                orderItemRepository.save(orderItem);
+
+                Payment payment = paymentRepository.findByOrderId(orderId).orElse(null);
+                return mapToDTO(order, order.getOrderItems(), payment);
+        }
+
         private void restockOrderItems(Order order) {
                 if (order.getOrderItems() == null) {
                         return;
@@ -897,6 +953,13 @@ public class OrderService {
                                         .qty(item.getQty())
                                         .price(item.getPrice())
                                         .subtotal(item.getSubtotal())
+                                        .protectionPlanId(item.getProtectionPlanId())
+                                        .protectionPlanName(item.getProtectionPlanName())
+                                        .protectionPlanProvider(item.getProtectionPlanProvider())
+                                        .protectionPlanTenure(item.getProtectionPlanTenure())
+                                        .protectionPlanPrice(item.getProtectionPlanPrice())
+                                        .protectionPolicyNumber(item.getProtectionPolicyNumber())
+                                        .protectionActivationStatus(item.getProtectionActivationStatus())
                                         .build()).collect(Collectors.toList());
                 }
 

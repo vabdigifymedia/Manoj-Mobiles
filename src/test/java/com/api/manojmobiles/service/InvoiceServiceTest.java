@@ -196,4 +196,31 @@ class InvoiceServiceTest {
                 () -> invoiceService.getInvoiceForCustomer("rahul@example.com", order.getId()));
         verifyNoInteractions(invoiceSequenceRepository);
     }
+
+    @Test
+    void getInvoiceForAdmin_includesProtectionPlanTotalsMatchingOrderTotal() {
+        UUID planId = UUID.randomUUID();
+        OrderItem item = order.getOrderItems().get(0);
+        item.setProtectionPlanId(planId);
+        item.setProtectionPlanName("Extended Warranty Pro");
+        item.setProtectionPlanProvider("Onsitego");
+        item.setProtectionPlanTenure("2 Years");
+        item.setProtectionPlanPrice(new BigDecimal("4490.00"));
+        item.setProtectionPolicyNumber("ONS-12345");
+        item.setProtectionActivationStatus(com.api.manojmobiles.entity.enums.ProtectionActivationStatus.ACTIVATED);
+        // 74900 + 4490 - 3000 discount = 76390.00
+        order.setTotalAmount(new BigDecimal("76390.00"));
+
+        when(orderRepository.findById(order.getId())).thenReturn(Optional.of(order));
+        when(paymentRepository.findByOrderId(order.getId())).thenReturn(Optional.of(paidPayment));
+        when(invoiceSettingRepository.findById(1L)).thenReturn(Optional.of(settings));
+
+        InvoiceResponseDTO dto = invoiceService.getInvoiceForAdmin(order.getId());
+
+        assertEquals(new BigDecimal("74900.00"), dto.getDeviceSubtotal());
+        assertEquals(new BigDecimal("4490.00"), dto.getProtectionPlansSubtotal());
+        assertEquals(new BigDecimal("79390.00"), dto.getItemsSubtotal());
+        assertEquals(new BigDecimal("76390.00"), dto.getAmountPaid());
+        assertEquals("ONS-12345", dto.getItems().get(0).getProtectionPolicyNumber());
+    }
 }

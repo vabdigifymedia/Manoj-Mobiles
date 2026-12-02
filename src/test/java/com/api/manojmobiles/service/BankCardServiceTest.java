@@ -220,4 +220,46 @@ class BankCardServiceTest {
         assertEquals(new BigDecimal("2500.00"), offers.get(0).getDiscountAmount());
         assertEquals(new BigDecimal("37500.00"), offers.get(0).getFinalAmount());
     }
+
+    @Test
+    void calculateCartOffers_discountsOnlyDevicePriceAndIgnoresProtectionPlanAmount() {
+        UUID variantId = UUID.randomUUID();
+        ProductVariant variant = ProductVariant.builder()
+                .id(variantId)
+                .product(product1)
+                .sellingPrice(new BigDecimal("50000.00"))
+                .build();
+
+        ProductCardDiscount percentRule = ProductCardDiscount.builder()
+                .id(UUID.randomUUID())
+                .product(product1)
+                .bankCard(hdfcCard)
+                .discountType(DiscountType.PERCENT)
+                .discountValue(new BigDecimal("10"))
+                .isActive(true)
+                .build();
+
+        when(productVariantRepository.findAllById(any())).thenReturn(List.of(variant));
+        when(productCardDiscountRepository.findByProductIdInAndIsActiveTrueAndBankCardIsActiveTrue(any()))
+                .thenReturn(List.of(percentRule));
+
+        // Even if caller submits lineTotal = 55000 (device 50000 + protection 5000),
+        // discount must strictly apply only on variant.sellingPrice * qty (50000 * 10% = 5000).
+        CartOffersRequestDTO req = CartOffersRequestDTO.builder()
+                .items(List.of(
+                        CartOfferItemRequestDTO.builder()
+                                .variantId(variantId)
+                                .qty(1)
+                                .lineTotal(new BigDecimal("55000.00"))
+                                .build()
+                ))
+                .build();
+
+        List<CartOfferResponseDTO> offers = bankCardService.calculateCartOffers(req);
+
+        assertEquals(1, offers.size());
+        assertEquals(new BigDecimal("50000.00"), offers.get(0).getCartSubtotal());
+        assertEquals(new BigDecimal("5000.00"), offers.get(0).getDiscountAmount());
+        assertEquals(new BigDecimal("45000.00"), offers.get(0).getFinalAmount());
+    }
 }

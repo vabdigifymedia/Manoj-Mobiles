@@ -1,6 +1,7 @@
 package com.api.manojmobiles.dto.product;
 
 import com.api.manojmobiles.dto.bankcard.ProductCardDiscountRequestDTO;
+import com.api.manojmobiles.dto.protection.ProductProtectionPlanRequestDTO;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotBlank;
@@ -48,4 +49,7 @@ public class ProductRequestDTO {
 
     @Valid
     private List<ProductCardDiscountRequestDTO> cardDiscounts;
+
+    @Valid
+    private List<ProductProtectionPlanRequestDTO> protectionPlans;
 }

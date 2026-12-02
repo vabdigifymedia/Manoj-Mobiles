@@ -21,4 +21,6 @@ public class AddToCartRequestDTO {
     @NotNull
     @Min(1)
     private Integer qty;
+
+    private UUID protectionPlanId;
 }

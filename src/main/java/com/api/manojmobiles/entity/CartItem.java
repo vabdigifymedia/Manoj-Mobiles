@@ -10,9 +10,7 @@ import java.math.BigDecimal;
 import java.util.UUID;
 
 @Entity
-@Table(name = "cart_item", uniqueConstraints = {
-        @UniqueConstraint(columnNames = {"cart_id", "variant_id"})
-})
+@Table(name = "cart_item")
 @Getter
 @Setter
 @NoArgsConstructor
@@ -41,4 +39,16 @@ public class CartItem {
     @NotNull
     @DecimalMin("0.0")
     private BigDecimal priceAtAdd;
+
+    private UUID protectionPlanId;
+
+    private String protectionPlanName;
+
+    private String protectionPlanProvider;
+
+    private String protectionPlanTenure;
+
+    @DecimalMin("0.0")
+    @Column(precision = 12, scale = 2)
+    private BigDecimal protectionPlanPrice;
 }

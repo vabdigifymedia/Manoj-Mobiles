@@ -4,6 +4,7 @@ import com.api.manojmobiles.dto.ApiResponse;
 import com.api.manojmobiles.dto.cart.AddToCartRequestDTO;
 import com.api.manojmobiles.dto.cart.CartResponseDTO;
 import com.api.manojmobiles.dto.cart.UpdateCartItemRequestDTO;
+import com.api.manojmobiles.dto.protection.UpdateCartItemProtectionPlanRequestDTO;
 import com.api.manojmobiles.service.CartService;
 import jakarta.validation.Valid;
 import lombok.RequiredArgsConstructor;
@@ -59,6 +60,19 @@ public class CartController {
         String username = userDetails != null ? userDetails.getUsername() : null;
         CartResponseDTO cart = cartService.updateItemQuantity(username, guestId, itemId, request);
         return ResponseEntity.ok(ApiResponse.success("Cart item updated", cart));
+    }
+
+    @Operation(summary = "Attach, switch, or remove protection plan on cart item",
+            description = "Updates or removes the device protection / extended warranty plan on a specific cart item.")
+    @PatchMapping("/items/{itemId}/protection-plan")
+    public ResponseEntity<ApiResponse<CartResponseDTO>> updateCartItemProtectionPlan(
+            @AuthenticationPrincipal UserDetails userDetails,
+            @RequestHeader(value = "X-Guest-ID", required = false) String guestId,
+            @Parameter(description = "ID of the cart item to update") @PathVariable UUID itemId,
+            @RequestBody(required = false) UpdateCartItemProtectionPlanRequestDTO request) {
+        String username = userDetails != null ? userDetails.getUsername() : null;
+        CartResponseDTO cart = cartService.updateItemProtectionPlan(username, guestId, itemId, request);
+        return ResponseEntity.ok(ApiResponse.success("Cart item protection plan updated", cart));
     }
 
     @Operation(summary = "Remove item from cart", description = "Deletes a specific item from the cart. Fails if the user does not own the cart item.")

@@ -3,6 +3,8 @@ package com.api.manojmobiles.service;
 import com.api.manojmobiles.dto.bankcard.ProductCardDiscountRequestDTO;
 import com.api.manojmobiles.dto.bankcard.ProductCardDiscountResponseDTO;
 import com.api.manojmobiles.dto.product.ImageResponseDTO;
+import com.api.manojmobiles.dto.protection.ProductProtectionPlanRequestDTO;
+import com.api.manojmobiles.dto.protection.ProductProtectionPlanResponseDTO;
 import com.api.manojmobiles.dto.product.ProductListResponseDTO;
 import com.api.manojmobiles.dto.product.ProductRequestDTO;
 import com.api.manojmobiles.dto.product.ProductResponseDTO;
@@ -65,6 +67,7 @@ public class ProductService {
     private final ProductHighlightRepository productHighlightRepository;
     private final ProductCardDiscountRepository productCardDiscountRepository;
     private final BankCardService bankCardService;
+    private final ProtectionPlanService protectionPlanService;
 
 
 
@@ -127,6 +130,9 @@ public class ProductService {
         Product saved = productRepository.save(product);
         if (request.getCardDiscounts() != null) {
             bankCardService.replaceProductCardDiscounts(saved, request.getCardDiscounts());
+        }
+        if (request.getProtectionPlans() != null) {
+            protectionPlanService.replaceProductProtectionPlans(saved, request.getProtectionPlans());
         }
         log.info("Product created: {} (id={})", saved.getName(), saved.getId());
         return mapToResponseDTO(saved);
@@ -213,6 +219,9 @@ public class ProductService {
         if (request.getCardDiscounts() != null) {
             bankCardService.replaceProductCardDiscounts(saved, request.getCardDiscounts());
         }
+        if (request.getProtectionPlans() != null) {
+            protectionPlanService.replaceProductProtectionPlans(saved, request.getProtectionPlans());
+        }
         log.info("Product updated: {} (id={})", saved.getName(), saved.getId());
         return mapToResponseDTO(saved);
     }
@@ -264,6 +273,7 @@ public class ProductService {
         productRepository.deleteOffersByProductId(id);
         productRepository.deleteRecentlyViewedByProductId(id);
         productRepository.deleteCardDiscountsByProductId(id);
+        productRepository.deleteProtectionPlansByProductId(id);
 
         if (product.getVariants() != null && !product.getVariants().isEmpty()) {
             for (ProductVariant variant : product.getVariants()) {
@@ -565,6 +575,7 @@ public class ProductService {
                 .variants(mapVariants(product.getVariants()))
                 .highlights(mapHighlights(product.getHighlights()))
                 .cardDiscounts(bankCardService.getActiveProductCardDiscounts(product.getId()))
+                .protectionPlans(protectionPlanService.getActiveProductProtectionPlans(product.getId()))
                 .build();
     }
 
@@ -688,6 +699,13 @@ public class ProductService {
     public List<ProductCardDiscountResponseDTO> updateProductCardDiscounts(
             UUID productId, List<ProductCardDiscountRequestDTO> cardDiscounts) {
         return bankCardService.saveProductCardDiscounts(productId, cardDiscounts);
+    }
+
+    @Transactional
+    @CacheEvict(value = "products", allEntries = true)
+    public List<ProductProtectionPlanResponseDTO> updateProductProtectionPlans(
+            UUID productId, List<ProductProtectionPlanRequestDTO> protectionPlans) {
+        return protectionPlanService.saveProductProtectionPlans(productId, protectionPlans);
     }
 
     @Transactional

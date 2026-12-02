@@ -1,5 +1,6 @@
 package com.api.manojmobiles.entity;
 
+import com.api.manojmobiles.entity.enums.ProtectionActivationStatus;
 import jakarta.persistence.*;
 import jakarta.validation.constraints.DecimalMin;
 import jakarta.validation.constraints.Min;
@@ -44,4 +45,22 @@ public class OrderItem {
     @DecimalMin("0.0")
     private BigDecimal subtotal;
 
+    private UUID protectionPlanId;
+
+    private String protectionPlanName;
+
+    private String protectionPlanProvider;
+
+    private String protectionPlanTenure;
+
+    @DecimalMin("0.0")
+    @Column(precision = 12, scale = 2)
+    private BigDecimal protectionPlanPrice;
+
+    private String protectionPolicyNumber;
+
+    @Builder.Default
+    @Enumerated(EnumType.STRING)
+    @Column(length = 32)
+    private ProtectionActivationStatus protectionActivationStatus = ProtectionActivationStatus.NONE;
 }

@@ -4,6 +4,7 @@ import com.api.manojmobiles.dto.address.AddressResponseDTO;
 import com.api.manojmobiles.entity.enums.OrderStatus;
 import com.api.manojmobiles.entity.enums.PaymentMethod;
 import com.api.manojmobiles.entity.enums.PaymentStatus;
+import com.api.manojmobiles.entity.enums.ProtectionActivationStatus;
 import lombok.AllArgsConstructor;
 import lombok.Builder;
 import lombok.Data;
@@ -38,6 +39,8 @@ public class InvoiceResponseDTO {
 
     private List<InvoiceItemDTO> items;
 
+    private BigDecimal deviceSubtotal;
+    private BigDecimal protectionPlansSubtotal;
     private BigDecimal itemsSubtotal;
     private BigDecimal taxableSubtotal;
     private BigDecimal totalCgst;
@@ -94,5 +97,13 @@ public class InvoiceResponseDTO {
         private BigDecimal sgstAmount;
         private BigDecimal igstAmount;
         private BigDecimal taxAmount;
+        private UUID protectionPlanId;
+        private String protectionPlanName;
+        private String protectionPlanProvider;
+        private String protectionPlanTenure;
+        private BigDecimal protectionPlanPrice;
+        private BigDecimal protectionPlanTotal;
+        private String protectionPolicyNumber;
+        private ProtectionActivationStatus protectionActivationStatus;
     }
 }
